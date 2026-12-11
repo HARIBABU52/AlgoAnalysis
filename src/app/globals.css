@@ -504,6 +504,454 @@ body {
   overflow-x: auto;
 }
 
+/* Shared Inspector Bar */
+.inspector-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid #e5e7eb;
+  background: #f8fafc;
+  font-size: 0.85rem;
+}
+
+.inspector-bar.pos {
+  background: #f0fdf4;
+  border-bottom-color: #dcfce7;
+}
+
+.inspector-bar.neg {
+  background: #fef2f2;
+  border-bottom-color: #fee2e2;
+}
+
+.inspector-left,
+.inspector-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.inspector-symbol {
+  font-weight: 800;
+  font-size: 0.92rem;
+  color: #111827;
+}
+
+.inspector-ltp,
+.inspector-share {
+  font-size: 0.78rem;
+  color: #4b5563;
+  font-weight: 600;
+}
+
+/* Design: Circle View */
+.circle-stage-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.circle-stage {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  align-content: center;
+  gap: 10px;
+  padding: 18px 14px;
+  background: radial-gradient(circle at center, #f8fafc 0%, #ffffff 75%);
+  min-height: 260px;
+}
+
+.stock-circle {
+  position: relative;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+  text-align: center;
+  overflow: hidden;
+  font-family: inherit;
+}
+
+.stock-circle:hover,
+.stock-circle.selected {
+  transform: scale(1.06);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.16);
+  z-index: 2;
+}
+
+.stock-circle.selected {
+  outline: 2px solid #111827;
+  outline-offset: 2px;
+}
+
+.circle-ring {
+  position: absolute;
+  inset: 3px;
+  width: calc(100% - 6px);
+  height: calc(100% - 6px);
+  pointer-events: none;
+}
+
+.circle-symbol {
+  position: relative;
+  font-weight: 800;
+  font-size: 0.74rem;
+  line-height: 1.1;
+  max-width: 90%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.circle-contrib {
+  position: relative;
+  font-weight: 900;
+  font-size: 0.88rem;
+  line-height: 1.15;
+  margin-top: 2px;
+}
+
+.circle-pct {
+  position: relative;
+  font-weight: 700;
+  font-size: 0.68rem;
+  line-height: 1.1;
+}
+
+.circle-ltp {
+  position: relative;
+  font-weight: 600;
+  font-size: 0.64rem;
+  line-height: 1.1;
+  margin-top: 2px;
+  opacity: 0.9;
+}
+
+/* Design: Treemap View */
+.treemap-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.treemap-canvas {
+  position: relative;
+  width: 100%;
+  height: 430px;
+  background: #f1f5f9;
+}
+
+.treemap-cell {
+  position: absolute;
+  border: 1.5px solid #ffffff;
+  padding: 4px 5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  overflow: hidden;
+  cursor: pointer;
+  font-family: inherit;
+  transition: filter 0.12s ease;
+}
+
+.treemap-cell:hover,
+.treemap-cell.selected {
+  filter: brightness(0.95);
+  z-index: 2;
+  box-shadow: inset 0 0 0 2px #111827;
+}
+
+.treemap-symbol {
+  font-weight: 800;
+  font-size: 0.78rem;
+  line-height: 1.15;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.treemap-contrib {
+  font-weight: 800;
+  font-size: 0.84rem;
+  line-height: 1.15;
+}
+
+.treemap-pct {
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+/* Design: Donut View */
+.donut-layout {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
+  align-items: start;
+}
+
+.donut-chart-box {
+  position: relative;
+  width: 220px;
+  height: 220px;
+  margin: 0 auto;
+}
+
+.donut-svg {
+  width: 100%;
+  height: 100%;
+}
+
+.donut-arc {
+  cursor: pointer;
+  transition: stroke-width 0.14s ease, opacity 0.14s ease;
+}
+
+.donut-center {
+  position: absolute;
+  inset: 34px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+  padding: 6px;
+}
+
+.donut-center-label {
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #374151;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.donut-center-val {
+  font-size: 1.05rem;
+  font-weight: 900;
+  line-height: 1.2;
+  margin-top: 2px;
+}
+
+.donut-center-sub {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #6b7280;
+  margin-top: 2px;
+}
+
+.donut-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.donut-legend-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid #f1f5f9;
+  background: #f9fafb;
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-family: inherit;
+  color: #111827;
+}
+
+.donut-legend-row:hover,
+.donut-legend-row.selected {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+
+.donut-legend-left,
+.donut-legend-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.donut-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.donut-rank {
+  font-size: 0.72rem;
+  color: #6b7280;
+  font-weight: 700;
+}
+
+.donut-share {
+  font-size: 0.75rem;
+  color: #4b5563;
+  font-weight: 600;
+}
+
+.donut-summary-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 9px 2px;
+  margin-top: 4px;
+  border-top: 1px solid #e5e7eb;
+  font-size: 0.78rem;
+  color: #4b5563;
+}
+
+/* Design: Waterfall View */
+.waterfall-wrap {
+  padding: 12px 14px;
+}
+
+.waterfall-head-note {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: #6b7280;
+  margin-bottom: 10px;
+}
+
+.waterfall-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.waterfall-row {
+  display: grid;
+  grid-template-columns: minmax(145px, 1.2fr) minmax(120px, 2fr) 92px;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #f9fafb;
+  border: 1px solid #eef2f7;
+  font-size: 0.82rem;
+}
+
+.waterfall-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.waterfall-meta strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.waterfall-track {
+  position: relative;
+  height: 16px;
+  background: #e5e7eb;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.waterfall-zero {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: #64748b;
+  z-index: 1;
+}
+
+.waterfall-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  z-index: 2;
+}
+
+.waterfall-bar.pos {
+  background: #16a34a;
+}
+
+.waterfall-bar.neg {
+  background: #dc2626;
+}
+
+.waterfall-bar.total.pos {
+  background: #15803d;
+}
+
+.waterfall-bar.total.neg {
+  background: #b91c1c;
+}
+
+.waterfall-vals {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.waterfall-cum {
+  font-size: 0.69rem;
+  color: #6b7280;
+  font-weight: 600;
+}
+
+.waterfall-total-row {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  margin-top: 2px;
+}
+
+/* Design: Scatter View */
+.scatter-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.scatter-box {
+  padding: 10px 12px 12px;
+  background: #ffffff;
+}
+
+.scatter-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.scatter-point {
+  cursor: pointer;
+}
+
 @media (max-width: 640px) {
   .page {
     padding: 12px 10px 28px;
@@ -585,6 +1033,40 @@ body {
     padding: 7px 8px;
     font-size: 0.8rem;
     text-align: center;
+  }
+
+  .toolbar-designs .btn {
+    flex: 1 1 calc(25% - 6px);
+    min-width: 68px;
+  }
+
+  .circle-stage {
+    padding: 12px 8px;
+    gap: 8px;
+  }
+
+  .treemap-canvas {
+    height: 360px;
+  }
+
+  .donut-layout {
+    grid-template-columns: 1fr;
+    padding: 12px;
+  }
+
+  .donut-chart-box {
+    width: 190px;
+    height: 190px;
+  }
+
+  .waterfall-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .waterfall-vals {
+    flex-direction: row;
+    justify-content: space-between;
   }
 
   .toolbar-group .input {

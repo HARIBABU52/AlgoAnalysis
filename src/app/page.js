@@ -1,6 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BarsView,
+  CircleView,
+  DonutView,
+  PillsView,
+  ScatterView,
+  TableView,
+  TilesView,
+  TreemapView,
+  WaterfallView,
+  formatSigned,
+} from "../components/StockViews";
 
 const REFRESH_INTERVALS = [
   { label: "2s", ms: 2000 },
@@ -9,192 +21,28 @@ const REFRESH_INTERVALS = [
 ];
 
 const STOCK_DESIGNS = [
+  { key: "circle", label: "Circle" },
+  { key: "treemap", label: "Treemap" },
+  { key: "donut", label: "Donut" },
+  { key: "waterfall", label: "Waterfall" },
+  { key: "scatter", label: "Scatter" },
   { key: "bars", label: "Bars" },
   { key: "tiles", label: "Tiles" },
   { key: "pills", label: "Pills" },
   { key: "table", label: "Table" },
 ];
 
-function formatSigned(value, suffix = "") {
-  const num = Number(value) || 0;
-  const sign = num > 0 ? "+" : "";
-  return `${sign}${num.toFixed(2)}${suffix}`;
-}
-
-function getTileBackground(pct) {
-  const p = Number(pct) || 0;
-  if (p >= 2) return "#4ade80";
-  if (p >= 1) return "#86efac";
-  if (p > 0) return "#dcfce7";
-  if (p === 0) return "#f3f4f6";
-  if (p > -1) return "#fee2e2";
-  if (p > -2) return "#fca5a5";
-  return "#f87171";
-}
-
-function TilesView({ items, maxAbs }) {
-  return (
-    <div className="tiles-grid">
-      {items.map((item) => {
-        const contrib = Number(item.contribution) || 0;
-        const pct = Number(item.changepct) || 0;
-        const width = Math.min(100, (Math.abs(contrib) / maxAbs) * 100);
-        const isPos = contrib >= 0;
-
-        return (
-          <div
-            key={item.symbol}
-            className="stock-tile"
-            style={{ background: getTileBackground(pct) }}
-          >
-            <div className="tile-top">
-              <span className="tile-symbol">{item.symbol}</span>
-              <span className="tile-ltp">{item.ltp}</span>
-            </div>
-            <div className="tile-mid">
-              <span className="tile-contrib">{formatSigned(contrib, "")}</span>
-              <span className={`tile-pct ${pct >= 0 ? "text-pos" : "text-neg"}`}>
-                {formatSigned(pct, "%")}
-              </span>
-            </div>
-            <div className="bar-track" style={{ background: "rgba(255,255,255,0.55)" }}>
-              <div
-                className="bar-fill"
-                style={{
-                  width: `${width}%`,
-                  background: isPos ? "#15803d" : "#b91c1c",
-                }}
-              />
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function BarsView({ items, maxAbs, barDir = "right" }) {
-  return (
-    <div className="bars-list">
-      {items.map((item, idx) => {
-        const contrib = Number(item.contribution) || 0;
-        const pct = Number(item.changepct) || 0;
-        const width = Math.min(100, (Math.abs(contrib) / maxAbs) * 100);
-        const isPos = contrib >= 0;
-        const dirClass =
-          barDir === "left"
-            ? "dir-left"
-            : barDir === "auto"
-            ? isPos
-              ? "dir-left"
-              : "dir-right"
-            : "dir-right";
-
-        return (
-          <div key={item.symbol} className="bar-row">
-            <div className="bar-row-head">
-              <div className="bar-row-left">
-                <span className="rank-badge">#{idx + 1}</span>
-                <strong>{item.symbol}</strong>
-                <span className="tile-ltp">LTP {item.ltp}</span>
-              </div>
-              <div className="bar-row-right">
-                <span className={`pct-chip ${pct >= 0 ? "pos" : "neg"}`}>
-                  {formatSigned(pct, "%")}
-                </span>
-                <span className={isPos ? "text-pos" : "text-neg"}>
-                  {formatSigned(contrib, " pts")}
-                </span>
-              </div>
-            </div>
-            <div className={`bar-track ${dirClass}`}>
-              <div
-                className="bar-fill"
-                style={{
-                  width: `${width}%`,
-                  background: isPos ? "#16a34a" : "#dc2626",
-                }}
-              />
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function PillsView({ items }) {
-  return (
-    <div className="pills-wrap">
-      {items.map((item) => {
-        const contrib = Number(item.contribution) || 0;
-        const pct = Number(item.changepct) || 0;
-        const isPos = contrib >= 0;
-
-        return (
-          <div key={item.symbol} className={`stock-pill ${isPos ? "pos" : "neg"}`}>
-            <span>{item.symbol}</span>
-            <span>{formatSigned(contrib, "")}</span>
-            <span>({formatSigned(pct, "%")})</span>
-            <span className="pill-ltp">{item.ltp}</span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function TableView({ items, maxAbs }) {
-  return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Symbol</th>
-            <th>LTP</th>
-            <th>% Change</th>
-            <th>Contribution</th>
-            <th className="col-impact">Impact</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => {
-            const contrib = Number(item.contribution) || 0;
-            const pct = Number(item.changepct) || 0;
-            const width = Math.min(100, (Math.abs(contrib) / maxAbs) * 100);
-            const isItemPos = contrib >= 0;
-
-            return (
-              <tr key={item.symbol}>
-                <td>
-                  <strong>{item.symbol}</strong>
-                </td>
-                <td>{item.ltp}</td>
-                <td className={pct >= 0 ? "text-pos" : "text-neg"}>
-                  <strong>{formatSigned(pct, "%")}</strong>
-                </td>
-                <td className={isItemPos ? "text-pos" : "text-neg"}>
-                  <strong>{formatSigned(contrib, "")}</strong>
-                </td>
-                <td className="col-impact">
-                  <div className="bar-track">
-                    <div
-                      className="bar-fill"
-                      style={{
-                        width: `${width}%`,
-                        background: isItemPos ? "#16a34a" : "#dc2626",
-                      }}
-                    />
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
+const VIEW_COMPONENTS = {
+  circle: CircleView,
+  treemap: TreemapView,
+  donut: DonutView,
+  waterfall: WaterfallView,
+  scatter: ScatterView,
+  bars: BarsView,
+  tiles: TilesView,
+  pills: PillsView,
+  table: TableView,
+};
 
 function ContributionPanel({
   title,
@@ -206,6 +54,8 @@ function ContributionPanel({
   design,
   barDir = "right",
 }) {
+  const ViewComponent = VIEW_COMPONENTS[design] || TableView;
+
   return (
     <div className="panel">
       <div className={`panel-head ${variant}`}>
@@ -217,14 +67,13 @@ function ContributionPanel({
 
       {items.length === 0 ? (
         <div className="status-box">{emptyText}</div>
-      ) : design === "tiles" ? (
-        <TilesView items={items} maxAbs={maxAbs} />
-      ) : design === "bars" ? (
-        <BarsView items={items} maxAbs={maxAbs} barDir={barDir} />
-      ) : design === "pills" ? (
-        <PillsView items={items} />
       ) : (
-        <TableView items={items} maxAbs={maxAbs} />
+        <ViewComponent
+          items={items}
+          maxAbs={maxAbs}
+          totalPoints={totalPoints}
+          barDir={barDir}
+        />
       )}
     </div>
   );
@@ -237,7 +86,7 @@ export default function HomePage() {
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState("contribution");
   const [viewMode, setViewMode] = useState("split");
-  const [design, setDesign] = useState("bars");
+  const [design, setDesign] = useState("circle");
   const [showMobileControls, setShowMobileControls] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [refreshIntervalMs, setRefreshIntervalMs] = useState(2000);
@@ -447,7 +296,7 @@ export default function HomePage() {
           </select>
         </div>
 
-        <div className="toolbar-group">
+        <div className="toolbar-group toolbar-designs">
           {STOCK_DESIGNS.map((d) => (
             <button
               key={d.key}
