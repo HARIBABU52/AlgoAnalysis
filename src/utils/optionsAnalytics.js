@@ -1,0 +1,716 @@
+/**
+ * Returns the start and end ISO timestamps for the current calendar day in IST (Asia/Kolkata).
+ */
+export function getIstDayBounds(date = new Date()) {
+  const istDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+
+  return {
+    istDate,
+    startIso: new Date(`${istDate}T00:00:00+05:30`).toISOString(),
+    endIso: new Date(`${istDate}T23:59:59.999+05:30`).toISOString(),
+  };
+}
+
+export function formatIstTime(isoString) {
+  if (!isoString) return "";
+  return new Date(isoString).toLocaleTimeString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function stdDev(values) {
+  if (values.length < 2) return 0;
+  const mean = values.reduce((s, v) => s + v, 0) / values.length;
+  const variance =
+    values.reduce((s, v) => s + (v - mean) * (v - mean), 0) / (values.length - 1);
+  return Math.sqrt(Math.max(0, variance));
+}
+
+function extractStockMap(row) {
+  const map = new Map();
+  const addList = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!item?.symbol) continue;
+      map.set(item.symbol, {
+        symbol: item.symbol,
+        contribution: Number(item.contribution) || 0,
+        changepct: Number(item.changepct) || 0,
+        ltp: Number(item.ltp) || 0,
+      });
+    }
+  };
+  addList(row?.positive_stocks);
+  addList(row?.negative_stocks);
+  return map;
+}
+
+const SECTOR_MAP = {
+  HDFCBANK: "Banks & Fin",
+  ICICIBANK: "Banks & Fin",
+  SBIN: "Banks & Fin",
+  KOTAKBANK: "Banks & Fin",
+  AXISBANK: "Banks & Fin",
+  INDUSINDBK: "Banks & Fin",
+  BAJFINANCE: "Banks & Fin",
+  BAJAJFINSV: "Banks & Fin",
+  JIOFIN: "Banks & Fin",
+  SHRIRAMFIN: "Banks & Fin",
+  SBILIFE: "Banks & Fin",
+  HDFCLIFE: "Banks & Fin",
+  TCS: "IT",
+  INFY: "IT",
+  HCLTECH: "IT",
+  WIPRO: "IT",
+  TECHM: "IT",
+  LTIM: "IT",
+  RELIANCE: "Energy & Metals",
+  ONGC: "Energy & Metals",
+  NTPC: "Energy & Metals",
+  POWERGRID: "Energy & Metals",
+  COALINDIA: "Energy & Metals",
+  BPCL: "Energy & Metals",
+  TATASTEEL: "Energy & Metals",
+  JSWSTEEL: "Energy & Metals",
+  HINDALCO: "Energy & Metals",
+  ADANIENT: "Energy & Metals",
+  ADANIPORTS: "Energy & Metals",
+  MARUTI: "Auto & Mfg",
+  "M&M": "Auto & Mfg",
+  TATAMOTORS: "Auto & Mfg",
+  TMPV: "Auto & Mfg",
+  "BAJAJ-AUTO": "Auto & Mfg",
+  EICHERMOT: "Auto & Mfg",
+  HEROMOTOCO: "Auto & Mfg",
+  LT: "Auto & Mfg",
+  ULTRACEMCO: "Auto & Mfg",
+  GRASIM: "Auto & Mfg",
+  BEL: "Auto & Mfg",
+  TRENT: "Auto & Mfg",
+  ITC: "Consumer & Pharma",
+  HINDUNILVR: "Consumer & Pharma",
+  NESTLEIND: "Consumer & Pharma",
+  TATACONSUM: "Consumer & Pharma",
+  TITAN: "Consumer & Pharma",
+  ASIANPAINT: "Consumer & Pharma",
+  SUNPHARMA: "Consumer & Pharma",
+  CIPLA: "Consumer & Pharma",
+  DRREDDY: "Consumer & Pharma",
+  APOLLOHOSP: "Consumer & Pharma",
+  BHARTIARTL: "Consumer & Pharma",
+};
+
+function getSectorName(symbol) {
+  return SECTOR_MAP[(symbol || "").toUpperCase()] || "Other";
+}
+
+function detectSignFlips(baseMap, latestMap) {
+  const negToPos = [];
+  const posToNeg = [];
+  if (!baseMap || !latestMap || baseMap.size === 0 || latestMap.size === 0) {
+    return { negToPos, posToNeg };
+  }
+
+  for (const [symbol, cur] of latestMap.entries()) {
+    const old = baseMap.get(symbol);
+    if (!old) continue;
+    const shift = cur.contribution - old.contribution;
+    if (old.contribution < -0.02 && cur.contribution > 0.02) {
+      negToPos.push({
+        symbol,
+        from: old.contribution,
+        to: cur.contribution,
+        shift,
+        ltp: cur.ltp,
+        changepct: cur.changepct,
+      });
+    } else if (old.contribution > 0.02 && cur.contribution < -0.02) {
+      posToNeg.push({
+        symbol,
+        from: old.contribution,
+        to: cur.contribution,
+        shift,
+        ltp: cur.ltp,
+        changepct: cur.changepct,
+      });
+    }
+  }
+
+  negToPos.sort((a, b) => b.shift - a.shift);
+  posToNeg.sort((a, b) => a.shift - b.shift);
+  return { negToPos, posToNeg };
+}
+
+function findRowMinutesAgo(rows, latestMs, targetMinutes) {
+  if (rows.length < 2) return rows[0];
+  const targetMs = latestMs - targetMinutes * 60_000;
+  let closest = rows[0];
+  let bestDiff = Math.abs(new Date(rows[0].fetched_at).getTime() - targetMs);
+  for (let i = 1; i < rows.length - 1; i += 1) {
+    const t = new Date(rows[i].fetched_at).getTime();
+    const diff = Math.abs(t - targetMs);
+    if (diff <= bestDiff) {
+      bestDiff = diff;
+      closest = rows[i];
+    }
+  }
+  return closest;
+}
+
+/**
+ * Computes intraday volatility, directional efficiency, Z-score, momentum impulses,
+ * heavyweight delta movers, and options-trader moment catches from today's market_data rows.
+ */
+export function computeIntradayAnalytics(rawRows) {
+  const rows = Array.isArray(rawRows)
+    ? [...rawRows].sort(
+        (a, b) => new Date(a.fetched_at).getTime() - new Date(b.fetched_at).getTime()
+      )
+    : [];
+
+  if (rows.length === 0) {
+    return { count: 0, points: [], signals: [], stockMovers: [] };
+  }
+
+  const points = rows.map((row) => ({
+    id: row.id,
+    fetchedAt: row.fetched_at,
+    timeLabel: formatIstTime(row.fetched_at),
+    net: Number(row.net_value) || 0,
+    pos: Number(row.positive_value) || 0,
+    neg: Number(row.negative_value) || 0,
+    posCount: Number(row.positive_stocks_count) || 0,
+    negCount: Number(row.negative_stocks_count) || 0,
+  }));
+
+  const latest = points[points.length - 1];
+  const open = points[0];
+  const netValues = points.map((p) => p.net);
+  const dayHigh = Math.max(...netValues);
+  const dayLow = Math.min(...netValues);
+  const dayRange = dayHigh - dayLow;
+  const meanNet = netValues.reduce((s, v) => s + v, 0) / netValues.length;
+  const levelStd = stdDev(netValues);
+  const zScore = levelStd > 0.05 ? (latest.net - meanNet) / levelStd : 0;
+  const rangePosPct = dayRange > 0.05 ? ((latest.net - dayLow) / dayRange) * 100 : 50;
+
+  // Step-by-step tick changes for realized volatility & Kaufman Efficiency Ratio
+  const deltas = [];
+  for (let i = 1; i < points.length; i += 1) {
+    deltas.push(points[i].net - points[i - 1].net);
+  }
+  const absDeltaSum = deltas.reduce((s, d) => s + Math.abs(d), 0);
+  const netDisplacement = Math.abs(latest.net - open.net);
+  const efficiencyRatio = absDeltaSum > 0.05 ? netDisplacement / absDeltaSum : 0;
+
+  const tickVol = stdDev(deltas);
+  const recentDeltas = deltas.slice(-5);
+  const recentVol = stdDev(recentDeltas);
+  const volExpansionRatio = tickVol > 0.05 ? recentVol / tickVol : 1;
+  // Session-scaled expected full-day move (~375 one-min bars in NSE session)
+  const sessionVolProj = tickVol * Math.sqrt(375);
+
+  // Rolling impulse deltas
+  const latestMs = new Date(latest.fetchedAt).getTime();
+  const prev1 = points.length >= 2 ? points[points.length - 2] : open;
+  const ref5Row = findRowMinutesAgo(rows, latestMs, 5);
+  const ref15Row = findRowMinutesAgo(rows, latestMs, 15);
+  const ref5 = {
+    net: Number(ref5Row.net_value) || 0,
+    posCount: Number(ref5Row.positive_stocks_count) || 0,
+  };
+  const ref15 = {
+    net: Number(ref15Row.net_value) || 0,
+    posCount: Number(ref15Row.positive_stocks_count) || 0,
+  };
+
+  const delta1m = latest.net - prev1.net;
+  const delta5m = latest.net - ref5.net;
+  const delta15m = latest.net - ref15.net;
+  const breadthDelta5m = latest.posCount - ref5.posCount;
+
+  // Acceleration: compare latest 3-step delta vs prior 3-step delta
+  let acceleration = 0;
+  if (points.length >= 7) {
+    const recent3 = points[points.length - 1].net - points[points.length - 4].net;
+    const prior3 = points[points.length - 4].net - points[points.length - 7].net;
+    acceleration = recent3 - prior3;
+  }
+
+  // Rolling 10-point mean & bands for chart
+  const chartPoints = points.map((pt, idx) => {
+    const windowSlice = points.slice(Math.max(0, idx - 9), idx + 1).map((p) => p.net);
+    const ma = windowSlice.reduce((s, v) => s + v, 0) / windowSlice.length;
+    const sd = stdDev(windowSlice);
+    return {
+      ...pt,
+      ma,
+      upper: ma + sd * 1.5,
+      lower: ma - sd * 1.5,
+    };
+  });
+
+  // Heavyweight stock delta movers, sign-flips, sustained streaks & sector clusters
+  const rowsWithStocks = rows.filter(
+    (r) => Array.isArray(r.positive_stocks) || Array.isArray(r.negative_stocks)
+  );
+  const latestRow = rowsWithStocks[rowsWithStocks.length - 1] || rows[rows.length - 1];
+  const openStockRow = rowsWithStocks[0] || rows[0];
+  const compareRow =
+    rowsWithStocks.length >= 3
+      ? findRowMinutesAgo(rowsWithStocks, latestMs, 5)
+      : rowsWithStocks[0] || rows[0];
+
+  const latestStocks = extractStockMap(latestRow);
+  const prevStocks = extractStockMap(compareRow);
+  const openStocks = extractStockMap(openStockRow);
+
+  const stockMovers = [];
+  if (rowsWithStocks.length >= 2) {
+    for (const [symbol, cur] of latestStocks.entries()) {
+      const old = prevStocks.get(symbol);
+      if (!old) continue;
+      const contribDelta = cur.contribution - old.contribution;
+      const pctDelta = cur.changepct - old.changepct;
+      if (Math.abs(contribDelta) >= 0.05) {
+        stockMovers.push({
+          symbol,
+          contribDelta,
+          pctDelta,
+          ltp: cur.ltp,
+          contribution: cur.contribution,
+        });
+      }
+    }
+    stockMovers.sort((a, b) => Math.abs(b.contribDelta) - Math.abs(a.contribDelta));
+  }
+
+  const recentFlips =
+    rowsWithStocks.length >= 2
+      ? detectSignFlips(prevStocks, latestStocks)
+      : { negToPos: [], posToNeg: [] };
+  const openFlips =
+    rowsWithStocks.length >= 2
+      ? detectSignFlips(openStocks, latestStocks)
+      : { negToPos: [], posToNeg: [] };
+  const netFlipFlow = recentFlips.negToPos.length - recentFlips.posToNeg.length;
+
+  // Sequential recent rows (excluding standalone Day-Open jump if > 15 rows) for streaks
+  const recentWindowRows = rowsWithStocks.slice(-15);
+  const streakMap = new Map();
+  if (recentWindowRows.length >= 2) {
+    const maps = recentWindowRows.map((r) => extractStockMap(r));
+    for (const [symbol, cur] of latestStocks.entries()) {
+      const series = maps.map((m) => m.get(symbol)?.contribution).filter((v) => v !== undefined);
+      if (series.length < 2) continue;
+
+      let upBars = 0;
+      let downBars = 0;
+      const stepDeltas = [];
+      for (let i = 1; i < series.length; i += 1) {
+        const d = series[i] - series[i - 1];
+        stepDeltas.push(d);
+        if (d > 0.01) upBars += 1;
+        else if (d < -0.01) downBars += 1;
+      }
+
+      let streak = 0;
+      for (let i = stepDeltas.length - 1; i >= 0; i -= 1) {
+        const d = stepDeltas[i];
+        if (streak === 0) {
+          if (d > 0.01) streak = 1;
+          else if (d < -0.01) streak = -1;
+          else break;
+        } else if (streak > 0 && d > 0.01) {
+          streak += 1;
+        } else if (streak < 0 && d < -0.01) {
+          streak -= 1;
+        } else {
+          break;
+        }
+      }
+
+      const windowDelta = series[series.length - 1] - series[0];
+      const mid = Math.floor(series.length / 2);
+      const firstHalfDelta = series[mid] - series[0];
+      const secondHalfDelta = series[series.length - 1] - series[mid];
+      const stockAccel = secondHalfDelta - firstHalfDelta;
+
+      streakMap.set(symbol, {
+        symbol,
+        contribution: cur.contribution,
+        changepct: cur.changepct,
+        ltp: cur.ltp,
+        streak,
+        upBars,
+        downBars,
+        totalSteps: stepDeltas.length,
+        windowDelta,
+        acceleration: stockAccel,
+      });
+    }
+  }
+
+  const allSustained = [...streakMap.values()];
+  const sustainedBullish = allSustained
+    .filter((s) => s.windowDelta > 0.05 || s.streak >= 2)
+    .sort((a, b) => b.streak - a.streak || b.windowDelta - a.windowDelta)
+    .slice(0, 6);
+  const sustainedBearish = allSustained
+    .filter((s) => s.windowDelta < -0.05 || s.streak <= -2)
+    .sort((a, b) => a.streak - b.streak || a.windowDelta - b.windowDelta)
+    .slice(0, 6);
+
+  // Sector Cluster Balance
+  const sectorStats = new Map();
+  for (const [symbol, cur] of latestStocks.entries()) {
+    const sector = getSectorName(symbol);
+    const old = prevStocks.get(symbol);
+    const d5 = old ? cur.contribution - old.contribution : 0;
+    if (!sectorStats.has(sector)) {
+      sectorStats.set(sector, {
+        sector,
+        netPts: 0,
+        delta5m: 0,
+        posCount: 0,
+        negCount: 0,
+        topSymbol: symbol,
+        topAbs: Math.abs(cur.contribution),
+      });
+    }
+    const entry = sectorStats.get(sector);
+    entry.netPts += cur.contribution;
+    entry.delta5m += d5;
+    if (cur.contribution > 0) entry.posCount += 1;
+    else if (cur.contribution < 0) entry.negCount += 1;
+    if (Math.abs(cur.contribution) > entry.topAbs) {
+      entry.topAbs = Math.abs(cur.contribution);
+      entry.topSymbol = symbol;
+    }
+  }
+  const sectorClusters = [...sectorStats.values()].sort(
+    (a, b) => Math.abs(b.netPts) - Math.abs(a.netPts)
+  );
+
+  // Options Trader Regime & Bias classification
+  let regime = "Collecting Data";
+  let bias = "Neutral";
+  let strategyHint = "Need at least 3 snapshots for regime classification.";
+
+  if (points.length >= 3) {
+    if (volExpansionRatio >= 1.35 && efficiencyRatio >= 0.45) {
+      regime = "Momentum Breakout";
+      bias = delta5m >= 0 ? "Bullish Impulse (CE)" : "Bearish Impulse (PE)";
+      strategyHint =
+        "Volatility & directional efficiency expanding together — favorable for momentum option buyers.";
+    } else if (efficiencyRatio >= 0.5) {
+      regime = "Clean Trend";
+      bias = latest.net >= open.net ? "Steady Uptrend (CE)" : "Steady Downtrend (PE)";
+      strategyHint =
+        "High directional efficiency with controlled pullbacks — trail stops rather than fading.";
+    } else if (volExpansionRatio <= 0.75 && efficiencyRatio < 0.3) {
+      regime = "Tight Compression / Chop";
+      bias = "Rangebound (Theta)";
+      strategyHint =
+        "Low efficiency & contracting volatility — watch for range breakout or theta-decay setups.";
+    } else if (Math.abs(zScore) >= 1.8) {
+      regime = "Extended Mean Stretch";
+      bias = zScore > 0 ? "Overbought Stretch" : "Oversold Stretch";
+      strategyHint =
+        "Price/points stretched near 2σ intraday band — avoid chasing late entries; watch for snapback.";
+    } else {
+      regime = "Two-Way Rotation";
+      bias = latest.posCount >= 28 ? "Mild Bullish Tilt" : latest.posCount <= 22 ? "Mild Bearish Tilt" : "Balanced";
+      strategyHint =
+        "Mixed swings inside intraday range — wait for breadth + volume confirmation before sizing up.";
+    }
+  }
+
+  // Live "Moment Catches" alerts
+  const signals = [];
+  if (points.length >= 3) {
+    const priorHigh = Math.max(...netValues.slice(0, -1));
+    const priorLow = Math.min(...netValues.slice(0, -1));
+
+    if (latest.net > priorHigh && delta1m > 0) {
+      signals.push({
+        id: "hod-break",
+        severity: "bull",
+        title: "Day High Breakout",
+        detail: `Net points (${latest.net.toFixed(2)}) broke above prior high (${priorHigh.toFixed(2)}) with ${latest.posCount}/50 gainers.`,
+      });
+    } else if (latest.net < priorLow && delta1m < 0) {
+      signals.push({
+        id: "lod-break",
+        severity: "bear",
+        title: "Day Low Breakdown",
+        detail: `Net points (${latest.net.toFixed(2)}) broke below prior low (${priorLow.toFixed(2)}) with ${latest.negCount}/50 losers.`,
+      });
+    }
+
+    if (tickVol > 0.05 && Math.abs(delta1m) >= tickVol * 1.8) {
+      signals.push({
+        id: "spike-1m",
+        severity: delta1m > 0 ? "bull" : "bear",
+        title: "1-Min Volatility Spike",
+        detail: `${delta1m > 0 ? "+" : ""}${delta1m.toFixed(2)} pts in 1m (${(Math.abs(delta1m) / tickVol).toFixed(1)}× normal 1m σ).`,
+      });
+    }
+
+    if (volExpansionRatio >= 1.35) {
+      signals.push({
+        id: "vol-expand",
+        severity: "warn",
+        title: "Volatility Expansion Active",
+        detail: `Recent 5m vol is ${volExpansionRatio.toFixed(2)}× session average — gamma/option-buying momentum active.`,
+      });
+    } else if (points.length >= 8 && volExpansionRatio <= 0.65) {
+      signals.push({
+        id: "vol-squeeze",
+        severity: "neutral",
+        title: "Volatility Squeeze / Coiling",
+        detail: `Recent 5m vol dropped to ${volExpansionRatio.toFixed(2)}× session avg — tight coil before potential breakout.`,
+      });
+    }
+
+    if (Math.abs(breadthDelta5m) >= 4) {
+      signals.push({
+        id: "breadth-thrust",
+        severity: breadthDelta5m > 0 ? "bull" : "bear",
+        title: breadthDelta5m > 0 ? "Bullish Breadth Thrust" : "Bearish Breadth Thrust",
+        detail: `${Math.abs(breadthDelta5m)} stocks flipped ${breadthDelta5m > 0 ? "positive" : "negative"} in ~5m (now ${latest.posCount} vs ${latest.negCount}).`,
+      });
+    }
+
+    if ((delta5m > 6 && breadthDelta5m <= -3) || (delta5m < -6 && breadthDelta5m >= 3)) {
+      signals.push({
+        id: "divergence",
+        severity: "warn",
+        title: "Index vs Breadth Divergence",
+        detail: `Net moved ${delta5m > 0 ? "+" : ""}${delta5m.toFixed(2)} pts while breadth shifted ${breadthDelta5m > 0 ? "+" : ""}${breadthDelta5m} stocks — narrow heavyweight move.`,
+      });
+    }
+
+    if (Math.abs(zScore) >= 1.8) {
+      signals.push({
+        id: "z-stretch",
+        severity: "warn",
+        title: `${zScore > 0 ? "Upper" : "Lower"} 2σ Mean Stretch`,
+        detail: `Z-score at ${zScore > 0 ? "+" : ""}${zScore.toFixed(2)}σ vs today's mean (${meanNet.toFixed(2)} pts) — watch for profit-booking.`,
+      });
+    }
+  }
+
+  // Entry / Exit / Key Volatility Levels for options traders
+  const latestChart = chartPoints[chartPoints.length - 1];
+  const bandBuffer = Math.max(2, tickVol * 1.5, levelStd * 0.5);
+  const levels = {
+    lod: dayLow,
+    lowerBand: latestChart ? latestChart.lower : meanNet - bandBuffer,
+    mean: latestChart ? latestChart.ma : meanNet,
+    current: latest.net,
+    upperBand: latestChart ? latestChart.upper : meanNet + bandBuffer,
+    hod: dayHigh,
+  };
+
+  let tradePlan = {
+    score: 0,
+    grade: "Waiting for Samples",
+    action: "Collect 3+ 1m snapshots",
+    tone: "neutral",
+    entryZone: "—",
+    stopLevel: "—",
+    targetZone: "—",
+    reason: "At least 3 intraday snapshots are required to map volatility bands and entry/exit zones.",
+  };
+
+  if (points.length >= 3) {
+    const isBullTilt = delta5m > 0 || (delta5m === 0 && latest.posCount >= 26);
+    const breadthSupport = isBullTilt
+      ? latest.posCount / 50
+      : latest.negCount / 50;
+    const rawScore =
+      efficiencyRatio * 45 +
+      Math.min(1, volExpansionRatio / 1.5) * 30 +
+      breadthSupport * 25;
+    const score = Math.round(Math.max(10, Math.min(98, rawScore)));
+
+    if (Math.abs(zScore) >= 1.85) {
+      const overbought = zScore > 0;
+      tradePlan = {
+        score,
+        grade: "Extended Stretch — Profit-Book",
+        action: overbought ? "Book CE / Watch Reversal" : "Book PE / Watch Bounce",
+        tone: "warn",
+        entryZone: overbought
+          ? `Avoid chasing; pullback entry near ${levels.mean.toFixed(1)}`
+          : `Avoid chasing; bounce entry near ${levels.mean.toFixed(1)}`,
+        stopLevel: overbought
+          ? `Exit longs below ${(levels.mean - bandBuffer * 0.5).toFixed(1)}`
+          : `Exit shorts above ${(levels.mean + bandBuffer * 0.5).toFixed(1)}`,
+        targetZone: `Mean reversion toward ${levels.mean.toFixed(1)} pts`,
+        reason: `Net points stretched ${zScore > 0 ? "+" : ""}${zScore.toFixed(2)}σ from session mean; tight risk-reward favors booking profits or waiting for pullback.`,
+      };
+    } else if (efficiencyRatio < 0.28 && volExpansionRatio < 0.85) {
+      tradePlan = {
+        score,
+        grade: "Low-Edge Chop / Squeeze",
+        action: "Wait for Breakout (or Theta)",
+        tone: "neutral",
+        entryZone: `CE > ${dayHigh.toFixed(1)} | PE < ${dayLow.toFixed(1)}`,
+        stopLevel: `Invalidates back inside ${levels.mean.toFixed(1)}`,
+        targetZone: `±${Math.max(4, bandBuffer * 1.4).toFixed(1)} pts expansion`,
+        reason: `Low directional efficiency (${efficiencyRatio.toFixed(2)}) & compressed vol (${volExpansionRatio.toFixed(2)}×) — wait for range break with breadth confirmation.`,
+      };
+    } else if (isBullTilt) {
+      const entryLow = Math.min(latest.net, levels.mean);
+      const entryHigh = Math.max(latest.net, dayHigh);
+      const stopVal = Math.min(levels.lowerBand, levels.mean - bandBuffer * 0.6);
+      const targetVal = Math.max(dayHigh + bandBuffer * 0.8, levels.upperBand + bandBuffer * 0.5);
+      tradePlan = {
+        score,
+        grade: score >= 70 ? "High-Conviction Bullish" : "Moderate Bullish",
+        action: "Buy CE on Pullback / Breakout",
+        tone: "bull",
+        entryZone: `${entryLow.toFixed(1)} to ${entryHigh.toFixed(1)} pts`,
+        stopLevel: `Exit below ${stopVal.toFixed(1)} pts`,
+        targetZone: `${targetVal.toFixed(1)}+ pts`,
+        reason: `Positive breadth (${latest.posCount}/50) & ER ${efficiencyRatio.toFixed(2)} favor CE entries near rolling mean (${levels.mean.toFixed(1)}) or above HOD (${dayHigh.toFixed(1)}).`,
+      };
+    } else {
+      const entryLow = Math.min(latest.net, dayLow);
+      const entryHigh = Math.max(latest.net, levels.mean);
+      const stopVal = Math.max(levels.upperBand, levels.mean + bandBuffer * 0.6);
+      const targetVal = Math.min(dayLow - bandBuffer * 0.8, levels.lowerBand - bandBuffer * 0.5);
+      tradePlan = {
+        score,
+        grade: score >= 70 ? "High-Conviction Bearish" : "Moderate Bearish",
+        action: "Buy PE on Bounce / Breakdown",
+        tone: "bear",
+        entryZone: `${entryLow.toFixed(1)} to ${entryHigh.toFixed(1)} pts`,
+        stopLevel: `Exit above ${stopVal.toFixed(1)} pts`,
+        targetZone: `${targetVal.toFixed(1)} pts`,
+        reason: `Negative breadth (${latest.negCount}/50) & ER ${efficiencyRatio.toFixed(2)} favor PE entries near rolling mean (${levels.mean.toFixed(1)}) or below LOD (${dayLow.toFixed(1)}).`,
+      };
+    }
+  }
+
+  // Move Sustainability ("Will It Stay?") Predictor + Top-3 Concentration
+  const isBullMove = latest.net >= 0;
+  const dominantStocks = [...latestStocks.values()]
+    .filter((s) => (isBullMove ? s.contribution > 0 : s.contribution < 0))
+    .sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution));
+  const dominantTotal = dominantStocks.reduce((s, x) => s + Math.abs(x.contribution), 0);
+  const top3Sum = dominantStocks
+    .slice(0, 3)
+    .reduce((s, x) => s + Math.abs(x.contribution), 0);
+  const top3ConcentrationPct = dominantTotal > 0.1 ? (top3Sum / dominantTotal) * 100 : 0;
+
+  let givebackPct = 0;
+  if (dayRange > 0.1) {
+    givebackPct = isBullMove
+      ? ((dayHigh - latest.net) / dayRange) * 100
+      : ((latest.net - dayLow) / dayRange) * 100;
+  }
+
+  const top5Dominant = dominantStocks.slice(0, 5);
+  let alignedHeavyweights = 0;
+  for (const st of top5Dominant) {
+    const info = streakMap.get(st.symbol);
+    if (info && (isBullMove ? info.streak >= 1 || info.windowDelta > 0 : info.streak <= -1 || info.windowDelta < 0)) {
+      alignedHeavyweights += 1;
+    }
+  }
+
+  let stayScore = 50;
+  let stayVerdict = "Collecting Data";
+  let stayTone = "neutral";
+  const stayReasons = [];
+
+  if (points.length >= 3) {
+    const concScore = top3ConcentrationPct <= 40 ? 25 : top3ConcentrationPct <= 55 ? 16 : 6;
+    const givebackScore = givebackPct <= 20 ? 25 : givebackPct <= 45 ? 15 : 5;
+    const erScore = Math.round(Math.min(1, efficiencyRatio / 0.65) * 25);
+    const hwScore = top5Dominant.length > 0 ? Math.round((alignedHeavyweights / top5Dominant.length) * 15) : 7;
+    const flipBonus = (isBullMove && netFlipFlow > 0) || (!isBullMove && netFlipFlow < 0) ? 10 : netFlipFlow === 0 ? 5 : 0;
+
+    stayScore = Math.max(10, Math.min(98, concScore + givebackScore + erScore + hwScore + flipBonus));
+
+    if (stayScore >= 70) {
+      stayVerdict = "High Persistence — Likely to Stay";
+      stayTone = isBullMove ? "bull" : "bear";
+    } else if (stayScore >= 48) {
+      stayVerdict = "Moderate — Watch Heavyweights";
+      stayTone = "warn";
+    } else {
+      stayVerdict = "Fragile / Choppy — Fade Risk";
+      stayTone = "warn";
+    }
+
+    stayReasons.push(
+      top3ConcentrationPct > 55
+        ? `Narrow leadership: Top 3 stocks drive ${top3ConcentrationPct.toFixed(0)}% of move.`
+        : `Broad leadership: Top 3 stocks hold ${top3ConcentrationPct.toFixed(0)}% share.`
+    );
+    stayReasons.push(
+      `Retraced ${givebackPct.toFixed(0)}% from session ${isBullMove ? "high" : "low"}; ${alignedHeavyweights}/${top5Dominant.length || 0} top weights still accelerating.`
+    );
+  }
+
+  return {
+    count: points.length,
+    points: chartPoints,
+    latest,
+    open,
+    dayHigh,
+    dayLow,
+    dayRange,
+    meanNet,
+    levelStd,
+    zScore,
+    rangePosPct,
+    tickVol,
+    recentVol,
+    volExpansionRatio,
+    sessionVolProj,
+    efficiencyRatio,
+    delta1m,
+    delta5m,
+    delta15m,
+    breadthDelta5m,
+    acceleration,
+    regime,
+    bias,
+    strategyHint,
+    levels,
+    tradePlan,
+    signals,
+    stockMovers: stockMovers.slice(0, 8),
+    recentFlips,
+    openFlips,
+    netFlipFlow,
+    sustainedMovers: {
+      bullish: sustainedBullish,
+      bearish: sustainedBearish,
+    },
+    sectorClusters,
+    stayPredictor: {
+      score: stayScore,
+      verdict: stayVerdict,
+      tone: stayTone,
+      top3ConcentrationPct,
+      givebackPct,
+      alignedHeavyweights,
+      topHeavyweightsCount: top5Dominant.length,
+      reasons: stayReasons,
+    },
+  };
+}

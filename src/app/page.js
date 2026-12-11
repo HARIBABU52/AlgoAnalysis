@@ -1,16 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarsView,
-  CircleView,
-  DonutView,
   PillsView,
-  ScatterView,
   TableView,
   TilesView,
-  TreemapView,
-  WaterfallView,
   formatSigned,
 } from "../components/StockViews";
 
@@ -21,11 +17,6 @@ const REFRESH_INTERVALS = [
 ];
 
 const STOCK_DESIGNS = [
-  { key: "circle", label: "Circle" },
-  { key: "treemap", label: "Treemap" },
-  { key: "donut", label: "Donut" },
-  { key: "waterfall", label: "Waterfall" },
-  { key: "scatter", label: "Scatter" },
   { key: "bars", label: "Bars" },
   { key: "tiles", label: "Tiles" },
   { key: "pills", label: "Pills" },
@@ -33,11 +24,6 @@ const STOCK_DESIGNS = [
 ];
 
 const VIEW_COMPONENTS = {
-  circle: CircleView,
-  treemap: TreemapView,
-  donut: DonutView,
-  waterfall: WaterfallView,
-  scatter: ScatterView,
   bars: BarsView,
   tiles: TilesView,
   pills: PillsView,
@@ -86,12 +72,80 @@ export default function HomePage() {
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState("contribution");
   const [viewMode, setViewMode] = useState("split");
-  const [design, setDesign] = useState("circle");
+  const [design, setDesign] = useState("bars");
   const [showMobileControls, setShowMobileControls] = useState(false);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const [refreshIntervalMs, setRefreshIntervalMs] = useState(2000);
   const [lastUpdated, setLastUpdated] = useState("");
+  const [dbAutoInsert, setDbAutoInsert] = useState(false);
+  const [dbReady, setDbReady] = useState(false);
+  const [dbSaving, setDbSaving] = useState(false);
+  const [dbError, setDbError] = useState("");
+  const [lastDbSaved, setLastDbSaved] = useState("");
+  const [insertFlash, setInsertFlash] = useState("");
   const isFetchingRef = useRef(false);
+  const isSavingDbRef = useRef(false);
+  const latestPayloadRef = useRef(null);
+  const flashTimerRef = useRef(null);
+
+  const showInsertFlash = useCallback((message) => {
+    setInsertFlash(message);
+    if (flashTimerRef.current) {
+      clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = setTimeout(() => {
+      setInsertFlash("");
+      flashTimerRef.current = null;
+    }, 2000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current) {
+        clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
+
+  const recordSnapshot = useCallback(
+    async ({ force = false } = {}) => {
+      if (isSavingDbRef.current) return;
+      isSavingDbRef.current = true;
+      setDbSaving(true);
+      setDbError("");
+      try {
+        const res = await fetch("/api/market-data", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            force,
+            payload: latestPayloadRef.current,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || `DB insert failed (${res.status})`);
+        }
+        const savedAt = json.inserted?.fetched_at || json.latest?.fetched_at;
+        if (savedAt) {
+          setLastDbSaved(new Date(savedAt).toLocaleTimeString());
+        }
+        if (!json.skipped) {
+          const netVal = Number(json.inserted?.net_value);
+          const netText = Number.isFinite(netVal)
+            ? ` • Net ${formatSigned(netVal, " pts")}`
+            : "";
+          showInsertFlash(`✅ Inserted into DB${netText}`);
+        }
+      } catch (err) {
+        setDbError(err instanceof Error ? err.message : "DB insert failed");
+      } finally {
+        isSavingDbRef.current = false;
+        setDbSaving(false);
+      }
+    },
+    [showInsertFlash]
+  );
 
   const fetchPoints = useCallback(async () => {
     if (isFetchingRef.current) return;
@@ -104,6 +158,7 @@ export default function HomePage() {
         throw new Error(errBody.error || `Request failed (${res.status})`);
       }
       const json = await res.json();
+      latestPayloadRef.current = json;
       setData(json?.data || null);
       setLastUpdated(new Date().toLocaleTimeString());
     } catch (err) {
@@ -115,6 +170,28 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
+    try {
+      const savedPref = window.localStorage.getItem("algoanalysis_db_recording");
+      if (savedPref === "true") {
+        setDbAutoInsert(true);
+      }
+    } catch {
+      // Ignore storage errors
+    } finally {
+      setDbReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!dbReady) return;
+    try {
+      window.localStorage.setItem("algoanalysis_db_recording", String(dbAutoInsert));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [dbAutoInsert, dbReady]);
+
+  useEffect(() => {
     fetchPoints();
   }, [fetchPoints]);
 
@@ -123,6 +200,16 @@ export default function HomePage() {
     const timer = setInterval(fetchPoints, refreshIntervalMs);
     return () => clearInterval(timer);
   }, [autoRefresh, refreshIntervalMs, fetchPoints]);
+
+  // 1-minute Postgres snapshot recorder when DB Auto-Insert is ON
+  useEffect(() => {
+    if (!dbReady || !dbAutoInsert) return undefined;
+    recordSnapshot({ force: false });
+    const timer = setInterval(() => {
+      recordSnapshot({ force: false });
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [dbReady, dbAutoInsert, recordSnapshot]);
 
   const allList = useMemo(
     () => (Array.isArray(data?.indexContributionList) ? data.indexContributionList : []),
@@ -198,16 +285,41 @@ export default function HomePage() {
 
   return (
     <main className="page">
+      {insertFlash && (
+        <div className="insert-flash-banner" role="status" aria-live="polite">
+          {insertFlash}
+        </div>
+      )}
       <header className="header">
         <div>
           <h1 className="title">AlgoAnalysis — NIFTY 50 Points Contribution</h1>
           <p className="subtitle">
             Powered by /api/nifty50points
             {lastUpdated ? ` • Last updated ${lastUpdated}` : ""}
+            {lastDbSaved ? ` • DB saved ${lastDbSaved}` : ""}
+            {dbError ? ` • DB error: ${dbError}` : ""}
           </p>
         </div>
 
         <div className="actions">
+          <Link href="/analytics" className="btn analytics-link-btn">
+            📊 Analytics
+          </Link>
+          <button
+            type="button"
+            className={`btn db-toggle ${dbError ? "db-err" : dbAutoInsert ? "db-on" : "db-off"}`}
+            onClick={() => setDbAutoInsert((v) => !v)}
+            title={
+              dbError
+                ? `DB Error: ${dbError}`
+                : lastDbSaved
+                ? `Last DB insert: ${lastDbSaved} (auto-inserts every 1m)`
+                : "Toggle automatic 1-minute Postgres snapshot insert"
+            }
+          >
+            <span className={`db-dot ${dbError ? "err" : dbAutoInsert ? "on" : "off"}`} />
+            {dbSaving ? "DB: Saving..." : `DB 1m: ${dbAutoInsert ? "ON" : "OFF"}`}
+          </button>
           {REFRESH_INTERVALS.map((opt) => (
             <button
               key={opt.ms}
@@ -296,7 +408,7 @@ export default function HomePage() {
           </select>
         </div>
 
-        <div className="toolbar-group toolbar-designs">
+        <div className="toolbar-group">
           {STOCK_DESIGNS.map((d) => (
             <button
               key={d.key}
@@ -331,7 +443,13 @@ export default function HomePage() {
       {!loading && error && <div className="status-box error">{error}</div>}
 
       {!loading && !error && viewMode === "split" && (
-        <section className={design === "bars" ? "split-grid split-bars" : "split-grid"}>
+        <section
+          className={
+            design === "bars" || design === "tiles" || design === "pills"
+              ? `split-grid split-side-mobile split-${design}`
+              : "split-grid"
+          }
+        >
           <ContributionPanel
             title="Positive"
             items={positiveItems}
