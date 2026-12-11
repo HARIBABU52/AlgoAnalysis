@@ -11,6 +11,7 @@ export async function GET() {
   try {
     const response = await fetch(upstreamUrl, {
       cache: "no-store",
+      signal: AbortSignal.timeout(10000),
       headers: {
         Accept: "application/json",
         "User-Agent": "Mozilla/5.0",
@@ -20,16 +21,33 @@ export async function GET() {
     if (!response.ok) {
       return NextResponse.json(
         { error: `Upstream request failed with status ${response.status}` },
-        { status: response.status }
+        {
+          status: response.status,
+          headers: {
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Netlify-CDN-Cache-Control": "no-store",
+          },
+        }
       );
     }
 
     const payload = await response.json();
-    return NextResponse.json(payload);
+    return NextResponse.json(payload, {
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        "Netlify-CDN-Cache-Control": "no-store",
+      },
+    });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Failed to fetch NIFTY 50 points" },
-      { status: 500 }
+      {
+        status: 500,
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          "Netlify-CDN-Cache-Control": "no-store",
+        },
+      }
     );
   }
 }
