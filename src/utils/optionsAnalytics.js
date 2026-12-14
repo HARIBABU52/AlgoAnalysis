@@ -112,41 +112,239 @@ function getSectorName(symbol) {
   return SECTOR_MAP[(symbol || "").toUpperCase()] || "Other";
 }
 
-function detectSignFlips(baseMap, latestMap) {
+function detectSignFlipsDetailed(rowsSlice, streakMap) {
   const negToPos = [];
   const posToNeg = [];
-  if (!baseMap || !latestMap || baseMap.size === 0 || latestMap.size === 0) {
-    return { negToPos, posToNeg };
+  if (!Array.isArray(rowsSlice) || rowsSlice.length < 2) {
+    return { negToPos, posToNeg, posShiftPts: 0, negShiftPts: 0, netShiftPts: 0 };
   }
 
-  for (const [symbol, cur] of latestMap.entries()) {
-    const old = baseMap.get(symbol);
+  const maps = rowsSlice.map((r) => ({
+    fetchedAt: r.fetched_at,
+    timeLabel: formatIstTime(r.fetched_at),
+    map: extractStockMap(r),
+  }));
+  const base = maps[0];
+  const latest = maps[maps.length - 1];
+  const latestMs = new Date(latest.fetchedAt).getTime();
+
+  for (const [symbol, cur] of latest.map.entries()) {
+    const old = base.map.get(symbol);
     if (!old) continue;
-    const shift = cur.contribution - old.contribution;
-    if (old.contribution < -0.02 && cur.contribution > 0.02) {
-      negToPos.push({
-        symbol,
-        from: old.contribution,
-        to: cur.contribution,
-        shift,
-        ltp: cur.ltp,
-        changepct: cur.changepct,
-      });
-    } else if (old.contribution > 0.02 && cur.contribution < -0.02) {
-      posToNeg.push({
-        symbol,
-        from: old.contribution,
-        to: cur.contribution,
-        shift,
-        ltp: cur.ltp,
-        changepct: cur.changepct,
-      });
+
+    const isNegToPos = old.contribution < -0.02 && cur.contribution > 0.02;
+    const isPosToNeg = old.contribution > 0.02 && cur.contribution < -0.02;
+    if (!isNegToPos && !isPosToNeg) continue;
+
+    let flipCount = 0;
+    let lastFlipIdx = maps.length - 1;
+    let valAtFlip = cur.contribution;
+    let prevNonZeroSign = Math.sign(old.contribution);
+
+    for (let i = 1; i < maps.length; i += 1) {
+      const item = maps[i].map.get(symbol);
+      if (!item) continue;
+      const v = item.contribution;
+      if (Math.abs(v) <= 0.02) continue;
+      const s = Math.sign(v);
+      if (prevNonZeroSign !== 0 && s !== prevNonZeroSign) {
+        flipCount += 1;
+        lastFlipIdx = i;
+        valAtFlip = v;
+      }
+      prevNonZeroSign = s;
     }
+
+    const flippedRow = maps[lastFlipIdx];
+    const barsHeld = maps.length - 1 - lastFlipIdx;
+    const heldMinutes = Math.max(
+      0,
+      Math.round((latestMs - new Date(flippedRow.fetchedAt).getTime()) / 60_000)
+    );
+    const shift = cur.contribution - old.contribution;
+    const postFlipFollow = cur.contribution - valAtFlip;
+    const streakInfo = streakMap?.get(symbol);
+    const freshness =
+      flipCount >= 2
+        ? "WHIPSAW"
+        : heldMinutes <= 2 || barsHeld === 0
+        ? "JUST FLIPPED"
+        : barsHeld >= 2
+        ? "CLEAN HOLD"
+        : "CONFIRMED";
+
+    const entry = {
+      symbol,
+      sector: getSectorName(symbol),
+      from: old.contribution,
+      to: cur.contribution,
+      shift,
+      postFlipFollow,
+      ltp: cur.ltp,
+      changepct: cur.changepct,
+      flippedAt: flippedRow.timeLabel,
+      barsHeld,
+      heldMinutes,
+      flipCount: Math.max(1, flipCount),
+      freshness,
+      streak: streakInfo?.streak || 0,
+    };
+
+    if (isNegToPos) negToPos.push(entry);
+    else posToNeg.push(entry);
   }
 
   negToPos.sort((a, b) => b.shift - a.shift);
   posToNeg.sort((a, b) => a.shift - b.shift);
-  return { negToPos, posToNeg };
+
+  const posShiftPts = negToPos.reduce((s, f) => s + f.shift, 0);
+  const negShiftPts = posToNeg.reduce((s, f) => s + f.shift, 0);
+  return {
+    negToPos,
+    posToNeg,
+    posShiftPts,
+    negShiftPts,
+    netShiftPts: posShiftPts + negShiftPts,
+  };
+}
+
+function computeTimeframeCatcher(points) {
+  const defs = [
+    { key: "1m", label: "1 Min", minutes: 1 },
+    { key: "5m", label: "5 Min", minutes: 5 },
+    { key: "15m", label: "15 Min", minutes: 15 },
+    { key: "30m", label: "30 Min", minutes: 30 },
+    { key: "1h", label: "1 Hr", minutes: 60 },
+    { key: "open", label: "Open (O)", minutes: null },
+  ];
+
+  if (!Array.isArray(points) || points.length < 2) {
+    return {
+      windows: defs.map((d) => ({
+        ...d,
+        available: false,
+        netDelta: 0,
+        posDelta: 0,
+        negDelta: 0,
+        posCountDelta: 0,
+        negCountDelta: 0,
+        prevPosCount: 0,
+        prevNegCount: 0,
+        nowPosCount: 0,
+        nowNegCount: 0,
+        actualMin: 0,
+        isPartial: true,
+        sinceTime: "",
+        driver: "Waiting",
+      })),
+      bullCount: 0,
+      bearCount: 0,
+      verdict: "Collecting 2+ snapshots",
+      tone: "neutral",
+    };
+  }
+
+  const latest = points[points.length - 1];
+  const latestMs = new Date(latest.fetchedAt).getTime();
+
+  const windows = defs.map((d) => {
+    let closest = points[0];
+    if (d.minutes !== null) {
+      const targetMs = latestMs - d.minutes * 60_000;
+      let bestDiff = Math.abs(new Date(points[0].fetchedAt).getTime() - targetMs);
+      for (let i = 1; i < points.length - 1; i += 1) {
+        const t = new Date(points[i].fetchedAt).getTime();
+        const diff = Math.abs(t - targetMs);
+        if (diff <= bestDiff) {
+          bestDiff = diff;
+          closest = points[i];
+        }
+      }
+    }
+
+    const actualMin = Math.max(
+      0,
+      Math.round((latestMs - new Date(closest.fetchedAt).getTime()) / 60_000)
+    );
+    const netDelta = latest.net - closest.net;
+    const posDelta = latest.pos - closest.pos;
+    const negDelta = latest.neg - closest.neg;
+    const posCountDelta = latest.posCount - closest.posCount;
+    const negCountDelta = latest.negCount - closest.negCount;
+
+    let driver = "Balanced";
+    if (posDelta > 0.25 && negDelta > 0.25) driver = "Bulls ↑ & Bears Covering";
+    else if (posDelta < -0.25 && negDelta < -0.25) driver = "Bulls Fading & Bears ↑";
+    else if (posDelta >= 0.25 && posDelta >= Math.abs(negDelta)) driver = "Bull Expansion";
+    else if (negDelta <= -0.25 && Math.abs(negDelta) >= Math.abs(posDelta)) driver = "Bear Drag ↑";
+    else if (negDelta >= 0.25) driver = "Short Covering";
+    else if (posDelta <= -0.25) driver = "Long Unwinding";
+
+    return {
+      ...d,
+      available: true,
+      netDelta,
+      posDelta,
+      negDelta,
+      posCountDelta,
+      negCountDelta,
+      prevPosCount: closest.posCount,
+      prevNegCount: closest.negCount,
+      nowPosCount: latest.posCount,
+      nowNegCount: latest.negCount,
+      actualMin,
+      isPartial:
+        d.minutes !== null && actualMin < Math.max(1, Math.floor(d.minutes * 0.7)),
+      sinceTime: closest.timeLabel,
+      driver,
+    };
+  });
+
+  const bullCount = windows.filter((w) => w.netDelta > 0.1).length;
+  const bearCount = windows.filter((w) => w.netDelta < -0.1).length;
+  const shortTermUp = windows[0].netDelta > 0.1 && windows[1].netDelta > 0.1;
+  const shortTermDown = windows[0].netDelta < -0.1 && windows[1].netDelta < -0.1;
+  const higherTermUp = windows[3].netDelta > 0.1 || windows[4].netDelta > 0.1;
+  const higherTermDown = windows[3].netDelta < -0.1 || windows[4].netDelta < -0.1;
+
+  let verdict = `${bullCount}/6 Bull · ${bearCount}/6 Bear`;
+  let tone = "neutral";
+  if (bullCount >= 5) {
+    verdict = `${bullCount}/6 Multi-Timeframe Bullish Alignment`;
+    tone = "bull";
+  } else if (bearCount >= 5) {
+    verdict = `${bearCount}/6 Multi-Timeframe Bearish Alignment`;
+    tone = "bear";
+  } else if (shortTermUp && higherTermDown) {
+    verdict = "Short-Term Bounce (1m–5m ↑ inside 30m–1h ↓)";
+    tone = "warn";
+  } else if (shortTermDown && higherTermUp) {
+    verdict = "Short-Term Pullback (1m–5m ↓ inside 30m–1h ↑)";
+    tone = "warn";
+  }
+
+  return {
+    windows,
+    bullCount,
+    bearCount,
+    verdict,
+    tone,
+  };
+}
+
+function getIstMinutesOfDay(isoString) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+    .formatToParts(new Date(isoString))
+    .reduce((acc, p) => {
+      if (p.type === "hour" || p.type === "minute") acc[p.type] = Number(p.value);
+      return acc;
+    }, {});
+  return (parts.hour || 0) * 60 + (parts.minute || 0);
 }
 
 function findRowMinutesAgo(rows, latestMs, targetMinutes) {
@@ -293,16 +491,6 @@ export function computeIntradayAnalytics(rawRows) {
     stockMovers.sort((a, b) => Math.abs(b.contribDelta) - Math.abs(a.contribDelta));
   }
 
-  const recentFlips =
-    rowsWithStocks.length >= 2
-      ? detectSignFlips(prevStocks, latestStocks)
-      : { negToPos: [], posToNeg: [] };
-  const openFlips =
-    rowsWithStocks.length >= 2
-      ? detectSignFlips(openStocks, latestStocks)
-      : { negToPos: [], posToNeg: [] };
-  const netFlipFlow = recentFlips.negToPos.length - recentFlips.posToNeg.length;
-
   // Sequential recent rows (excluding standalone Day-Open jump if > 15 rows) for streaks
   const recentWindowRows = rowsWithStocks.slice(-15);
   const streakMap = new Map();
@@ -358,6 +546,53 @@ export function computeIntradayAnalytics(rawRows) {
       });
     }
   }
+
+  // Enhanced Sign-Flip Catcher across 5m, 15m, Day Open + Near-Zero Radar
+  const compareIdx = rowsWithStocks.indexOf(compareRow);
+  const recent5mSlice =
+    compareIdx >= 0 ? rowsWithStocks.slice(compareIdx) : rowsWithStocks.slice(-5);
+  const recentFlips = detectSignFlipsDetailed(recent5mSlice, streakMap);
+  const window15mFlips = detectSignFlipsDetailed(recentWindowRows, streakMap);
+  const openFlips = detectSignFlipsDetailed(rowsWithStocks, streakMap);
+  const netFlipFlow = recentFlips.negToPos.length - recentFlips.posToNeg.length;
+
+  const approachingPos = [];
+  const approachingNeg = [];
+  if (recentWindowRows.length >= 2) {
+    for (const [symbol, cur] of latestStocks.entries()) {
+      const info = streakMap.get(symbol);
+      if (!info) continue;
+      if (cur.contribution < -0.02 && cur.contribution >= -2.5 && (info.streak >= 1 || info.windowDelta > 0.15)) {
+        approachingPos.push({
+          symbol,
+          sector: getSectorName(symbol),
+          contribution: cur.contribution,
+          distanceToZero: Math.abs(cur.contribution),
+          windowDelta: info.windowDelta,
+          streak: info.streak,
+          ltp: cur.ltp,
+          changepct: cur.changepct,
+        });
+      } else if (cur.contribution > 0.02 && cur.contribution <= 2.5 && (info.streak <= -1 || info.windowDelta < -0.15)) {
+        approachingNeg.push({
+          symbol,
+          sector: getSectorName(symbol),
+          contribution: cur.contribution,
+          distanceToZero: Math.abs(cur.contribution),
+          windowDelta: info.windowDelta,
+          streak: info.streak,
+          ltp: cur.ltp,
+          changepct: cur.changepct,
+        });
+      }
+    }
+    approachingPos.sort((a, b) => a.distanceToZero - b.distanceToZero || b.windowDelta - a.windowDelta);
+    approachingNeg.sort((a, b) => a.distanceToZero - b.distanceToZero || a.windowDelta - b.windowDelta);
+  }
+  const nearZeroRadar = {
+    approachingPos: approachingPos.slice(0, 6),
+    approachingNeg: approachingNeg.slice(0, 6),
+  };
 
   const allSustained = [...streakMap.values()];
   const sustainedBullish = allSustained
@@ -665,6 +900,156 @@ export function computeIntradayAnalytics(rawRows) {
     );
   }
 
+  // HOD/LOD timestamps & Bull/Bear pressure ratio
+  let highPt = points[0];
+  let lowPt = points[0];
+  for (const pt of points) {
+    if (pt.net > highPt.net) highPt = pt;
+    if (pt.net < lowPt.net) lowPt = pt;
+  }
+  const dayHighTime = highPt.timeLabel;
+  const dayLowTime = lowPt.timeLabel;
+  const bullBearRatio = latest.pos / Math.max(1, Math.abs(latest.neg));
+
+  // 15-Minute Opening Range Breakout (ORB) from today's first snapshot
+  const openMs = new Date(open.fetchedAt).getTime();
+  const orbCutoffMs = openMs + 15 * 60_000;
+  const orbPoints = points.filter((p) => new Date(p.fetchedAt).getTime() <= orbCutoffMs);
+  const orbNets = orbPoints.length > 0 ? orbPoints.map((p) => p.net) : [open.net];
+  const orbHigh = Math.max(...orbNets);
+  const orbLow = Math.min(...orbNets);
+  const orbSpan = orbHigh - orbLow;
+  let orbStatus = "Inside Opening Range";
+  let orbTone = "neutral";
+  if (points.length >= 2) {
+    if (latest.net > orbHigh + 0.25) {
+      orbStatus = "Bullish ORB Breakout";
+      orbTone = "bull";
+    } else if (latest.net < orbLow - 0.25) {
+      orbStatus = "Bearish ORB Breakdown";
+      orbTone = "bear";
+    }
+  }
+
+  // Intraday Session Phases (IST)
+  const phaseDefs = [
+    { key: "open", label: "Opening (09:15–10:30)", min: 9 * 60 + 15, max: 10 * 60 + 30 },
+    { key: "mid", label: "Midday (10:30–13:30)", min: 10 * 60 + 30, max: 13 * 60 + 30 },
+    { key: "close", label: "Closing (13:30–15:30)", min: 13 * 60 + 30, max: 15 * 60 + 35 },
+  ];
+  const phaseBuckets = phaseDefs.map((d) => ({ ...d, pts: [] }));
+  const extendedBucket = { key: "ext", label: "Off-Hours / Extended", pts: [] };
+  for (const pt of points) {
+    const m = getIstMinutesOfDay(pt.fetchedAt);
+    const match = phaseBuckets.find((b) => m >= b.min && m < b.max);
+    if (match) match.pts.push(pt);
+    else extendedBucket.pts.push(pt);
+  }
+  const activeBuckets = [...phaseBuckets];
+  if (extendedBucket.pts.length > 0) activeBuckets.push(extendedBucket);
+
+  const sessionPhases = activeBuckets.map((b) => {
+    if (b.pts.length === 0) {
+      return { key: b.key, label: b.label, count: 0, netDelta: 0, high: 0, low: 0, vol: 0 };
+    }
+    const vals = b.pts.map((p) => p.net);
+    const stepDiffs = [];
+    for (let i = 1; i < vals.length; i += 1) stepDiffs.push(vals[i] - vals[i - 1]);
+    return {
+      key: b.key,
+      label: b.label,
+      count: b.pts.length,
+      netDelta: vals[vals.length - 1] - vals[0],
+      high: Math.max(...vals),
+      low: Math.min(...vals),
+      vol: stdDev(stepDiffs),
+    };
+  });
+
+  // Cumulative Session Movers Since Day Open
+  const openMovers = [];
+  if (rowsWithStocks.length >= 2) {
+    for (const [symbol, cur] of latestStocks.entries()) {
+      const first = openStocks.get(symbol);
+      if (!first) continue;
+      const sessionDelta = cur.contribution - first.contribution;
+      if (Math.abs(sessionDelta) >= 0.05) {
+        openMovers.push({
+          symbol,
+          openContrib: first.contribution,
+          nowContrib: cur.contribution,
+          sessionDelta,
+          ltp: cur.ltp,
+          changepct: cur.changepct,
+        });
+      }
+    }
+    openMovers.sort((a, b) => Math.abs(b.sessionDelta) - Math.abs(a.sessionDelta));
+  }
+
+  const timeframeCatcher = computeTimeframeCatcher(points);
+
+  // All-Stocks Multi-Timeframe Tiles (Current Pts + 1m, 5m, 15m, 1h deltas)
+  const hasStockHistory = rowsWithStocks.length >= 2;
+  const stockRef1m = hasStockHistory ? findRowMinutesAgo(rowsWithStocks, latestMs, 1) : null;
+  const stockRef5m = hasStockHistory ? findRowMinutesAgo(rowsWithStocks, latestMs, 5) : null;
+  const stockRef15m = hasStockHistory ? findRowMinutesAgo(rowsWithStocks, latestMs, 15) : null;
+  const stockRef1h = hasStockHistory ? findRowMinutesAgo(rowsWithStocks, latestMs, 60) : null;
+
+  const map1m = stockRef1m ? extractStockMap(stockRef1m) : null;
+  const map5m = stockRef5m ? extractStockMap(stockRef5m) : null;
+  const map15m = stockRef15m ? extractStockMap(stockRef15m) : null;
+  const map1h = stockRef1h ? extractStockMap(stockRef1h) : null;
+
+  const spanMins = (ref) =>
+    ref ? Math.max(0, Math.round((latestMs - new Date(ref.fetched_at).getTime()) / 60_000)) : 0;
+
+  const tileSpans = {
+    m1: spanMins(stockRef1m),
+    m5: spanMins(stockRef5m),
+    m15: spanMins(stockRef15m),
+    m60: spanMins(stockRef1h),
+    open: spanMins(hasStockHistory ? openStockRow : null),
+  };
+
+  const allStockTiles = [...latestStocks.values()]
+    .map((cur) => ({
+      symbol: cur.symbol,
+      sector: getSectorName(cur.symbol),
+      ltp: cur.ltp,
+      changepct: cur.changepct,
+      contribution: cur.contribution,
+      delta1m: map1m?.has(cur.symbol) ? cur.contribution - map1m.get(cur.symbol).contribution : null,
+      delta5m: map5m?.has(cur.symbol) ? cur.contribution - map5m.get(cur.symbol).contribution : null,
+      delta15m: map15m?.has(cur.symbol) ? cur.contribution - map15m.get(cur.symbol).contribution : null,
+      delta1h: map1h?.has(cur.symbol) ? cur.contribution - map1h.get(cur.symbol).contribution : null,
+      deltaOpen:
+        hasStockHistory && openStocks.has(cur.symbol)
+          ? cur.contribution - openStocks.get(cur.symbol).contribution
+          : null,
+    }))
+    .sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution));
+
+  const stockMovers1m = [];
+  if (hasStockHistory && map1m) {
+    for (const [symbol, cur] of latestStocks.entries()) {
+      const old = map1m.get(symbol);
+      if (!old) continue;
+      const contribDelta = cur.contribution - old.contribution;
+      const pctDelta = cur.changepct - old.changepct;
+      if (Math.abs(contribDelta) >= 0.02) {
+        stockMovers1m.push({
+          symbol,
+          contribDelta,
+          pctDelta,
+          ltp: cur.ltp,
+          contribution: cur.contribution,
+        });
+      }
+    }
+    stockMovers1m.sort((a, b) => Math.abs(b.contribDelta) - Math.abs(a.contribDelta));
+  }
+
   return {
     count: points.length,
     points: chartPoints,
@@ -672,7 +1057,10 @@ export function computeIntradayAnalytics(rawRows) {
     open,
     dayHigh,
     dayLow,
+    dayHighTime,
+    dayLowTime,
     dayRange,
+    bullBearRatio,
     meanNet,
     levelStd,
     zScore,
@@ -692,10 +1080,26 @@ export function computeIntradayAnalytics(rawRows) {
     strategyHint,
     levels,
     tradePlan,
+    orb: {
+      high: orbHigh,
+      low: orbLow,
+      span: orbSpan,
+      status: orbStatus,
+      tone: orbTone,
+      samples: orbPoints.length,
+    },
+    sessionPhases,
+    timeframeCatcher,
+    allStockTiles,
+    tileSpans,
     signals,
+    stockMovers1m: stockMovers1m.slice(0, 8),
     stockMovers: stockMovers.slice(0, 8),
+    openMovers: openMovers.slice(0, 8),
     recentFlips,
+    window15mFlips,
     openFlips,
+    nearZeroRadar,
     netFlipFlow,
     sustainedMovers: {
       bullish: sustainedBullish,

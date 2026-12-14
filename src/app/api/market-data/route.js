@@ -94,29 +94,13 @@ export async function GET(request) {
       );
     }
 
-    const [scalarsRes, openStocksRes, recentStocksRes] = await Promise.all([
-      supabase
-        .from("market_data")
-        .select(SCALAR_COLUMNS)
-        .gte("fetched_at", startIso)
-        .lte("fetched_at", endIso)
-        .order("fetched_at", { ascending: true })
-        .limit(1000),
-      supabase
-        .from("market_data")
-        .select("id, positive_stocks, negative_stocks")
-        .gte("fetched_at", startIso)
-        .lte("fetched_at", endIso)
-        .order("fetched_at", { ascending: true })
-        .limit(1),
-      supabase
-        .from("market_data")
-        .select("id, positive_stocks, negative_stocks")
-        .gte("fetched_at", startIso)
-        .lte("fetched_at", endIso)
-        .order("fetched_at", { ascending: false })
-        .limit(15),
-    ]);
+    const scalarsRes = await supabase
+      .from("market_data")
+      .select(SCALAR_COLUMNS)
+      .gte("fetched_at", startIso)
+      .lte("fetched_at", endIso)
+      .order("fetched_at", { ascending: true })
+      .limit(1000);
 
     if (scalarsRes.error) {
       return NextResponse.json(
@@ -125,21 +109,51 @@ export async function GET(request) {
       );
     }
 
+    const scalarRows = Array.isArray(scalarsRes.data) ? scalarsRes.data : [];
     const stockMap = new Map();
-    const attachRows = [
-      ...(Array.isArray(openStocksRes.data) ? openStocksRes.data : []),
-      ...(Array.isArray(recentStocksRes.data) ? recentStocksRes.data : []),
-    ];
-    for (const r of attachRows) {
-      if (!stockMap.has(r.id)) {
-        stockMap.set(r.id, {
-          positive_stocks: compactStocks(r.positive_stocks),
-          negative_stocks: compactStocks(r.negative_stocks),
-        });
+
+    if (scalarRows.length > 0) {
+      const latestMs = new Date(scalarRows[scalarRows.length - 1].fetched_at).getTime();
+      const pickClosestId = (minutesAgo) => {
+        if (scalarRows.length < 2) return scalarRows[0].id;
+        const targetMs = latestMs - minutesAgo * 60_000;
+        let bestRow = scalarRows[0];
+        let bestDiff = Math.abs(new Date(scalarRows[0].fetched_at).getTime() - targetMs);
+        for (let i = 1; i < scalarRows.length - 1; i += 1) {
+          const diff = Math.abs(new Date(scalarRows[i].fetched_at).getTime() - targetMs);
+          if (diff <= bestDiff) {
+            bestDiff = diff;
+            bestRow = scalarRows[i];
+          }
+        }
+        return bestRow.id;
+      };
+
+      const neededIds = Array.from(
+        new Set([
+          scalarRows[0].id,
+          pickClosestId(60),
+          pickClosestId(30),
+          ...scalarRows.slice(-15).map((r) => r.id),
+        ])
+      );
+
+      const stocksRes = await supabase
+        .from("market_data")
+        .select("id, positive_stocks, negative_stocks")
+        .in("id", neededIds);
+
+      if (!stocksRes.error && Array.isArray(stocksRes.data)) {
+        for (const r of stocksRes.data) {
+          stockMap.set(r.id, {
+            positive_stocks: compactStocks(r.positive_stocks),
+            negative_stocks: compactStocks(r.negative_stocks),
+          });
+        }
       }
     }
 
-    const rows = (scalarsRes.data || []).map((row) => {
+    const rows = scalarRows.map((row) => {
       const stocks = stockMap.get(row.id);
       return stocks ? { ...row, ...stocks } : row;
     });

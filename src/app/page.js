@@ -1,7 +1,8 @@
 "use client";
 
-import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createClient as createSupabaseBrowserClient } from "../utils/supabase/client";
 import {
   BarsView,
   PillsView,
@@ -9,6 +10,11 @@ import {
   TilesView,
   formatSigned,
 } from "../components/StockViews";
+
+const IntradayAnalytics = dynamic(() => import("../components/IntradayAnalytics"), {
+  ssr: false,
+  loading: () => <div className="status-box">Loading Intraday Analytics...</div>,
+});
 
 const REFRESH_INTERVALS = [
   { label: "2s", ms: 2000 },
@@ -66,6 +72,7 @@ function ContributionPanel({
 }
 
 export default function HomePage() {
+  const [activeTab, setActiveTab] = useState("dashboard");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -82,11 +89,18 @@ export default function HomePage() {
   const [dbSaving, setDbSaving] = useState(false);
   const [dbError, setDbError] = useState("");
   const [lastDbSaved, setLastDbSaved] = useState("");
+  const [historyRows, setHistoryRows] = useState([]);
+  const [historyIstDate, setHistoryIstDate] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
   const [insertFlash, setInsertFlash] = useState("");
   const isFetchingRef = useRef(false);
   const isSavingDbRef = useRef(false);
   const latestPayloadRef = useRef(null);
   const flashTimerRef = useRef(null);
+  const lastHistoryIdRef = useRef(0);
+  const historyIstDateRef = useRef("");
+  const hasLoadedHistoryRef = useRef(false);
 
   const showInsertFlash = useCallback((message) => {
     setInsertFlash(message);
@@ -106,6 +120,71 @@ export default function HomePage() {
       }
     };
   }, []);
+
+  const appendRowsDeduped = useCallback((incoming, nextDate) => {
+    const dayChanged = Boolean(nextDate && historyIstDateRef.current && historyIstDateRef.current !== nextDate);
+    if (nextDate) {
+      historyIstDateRef.current = nextDate;
+      setHistoryIstDate(nextDate);
+    }
+    if (dayChanged) {
+      lastHistoryIdRef.current = 0;
+    }
+    if (!Array.isArray(incoming) || incoming.length === 0) {
+      if (dayChanged) setHistoryRows([]);
+      return;
+    }
+    setHistoryRows((prev) => {
+      const base = dayChanged ? [] : prev;
+      const seen = new Set(base.map((r) => r.id));
+      const merged = [...base];
+      for (const r of incoming) {
+        if (r && !seen.has(r.id)) {
+          seen.add(r.id);
+          merged.push(r);
+        }
+      }
+      const last = merged[merged.length - 1];
+      if (last?.id) lastHistoryIdRef.current = last.id;
+      return merged;
+    });
+  }, []);
+
+  const fetchMarketHistory = useCallback(
+    async ({ incremental = false } = {}) => {
+      setHistoryError("");
+      if (!incremental) {
+        setHistoryLoading(true);
+      }
+      try {
+        const afterId = incremental ? lastHistoryIdRef.current : 0;
+        const url = afterId > 0 ? `/api/market-data?afterId=${afterId}` : "/api/market-data";
+        const res = await fetch(url, { cache: "no-store" });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || `History load failed (${res.status})`);
+        }
+        hasLoadedHistoryRef.current = true;
+        const incoming = Array.isArray(json.rows) ? json.rows : [];
+        if (json.incremental) {
+          appendRowsDeduped(incoming, json.istDate);
+        } else {
+          historyIstDateRef.current = json.istDate || "";
+          setHistoryIstDate(json.istDate || "");
+          setHistoryRows(incoming);
+          const last = incoming[incoming.length - 1];
+          lastHistoryIdRef.current = last?.id || 0;
+        }
+      } catch (err) {
+        setHistoryError(
+          err instanceof Error ? err.message : "Failed to load intraday history"
+        );
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [appendRowsDeduped]
+  );
 
   const recordSnapshot = useCallback(
     async ({ force = false } = {}) => {
@@ -136,6 +215,9 @@ export default function HomePage() {
             ? ` • Net ${formatSigned(netVal, " pts")}`
             : "";
           showInsertFlash(`✅ Inserted into DB${netText}`);
+          if (hasLoadedHistoryRef.current && json.inserted) {
+            appendRowsDeduped([json.inserted], json.istDate || historyIstDateRef.current);
+          }
         }
       } catch (err) {
         setDbError(err instanceof Error ? err.message : "DB insert failed");
@@ -144,7 +226,7 @@ export default function HomePage() {
         setDbSaving(false);
       }
     },
-    [showInsertFlash]
+    [appendRowsDeduped, showInsertFlash]
   );
 
   const fetchPoints = useCallback(async () => {
@@ -201,7 +283,7 @@ export default function HomePage() {
     return () => clearInterval(timer);
   }, [autoRefresh, refreshIntervalMs, fetchPoints]);
 
-  // 1-minute Postgres snapshot recorder when DB Auto-Insert is ON
+  // 1-minute Postgres snapshot recorder runs continuously regardless of active tab
   useEffect(() => {
     if (!dbReady || !dbAutoInsert) return undefined;
     recordSnapshot({ force: false });
@@ -210,6 +292,41 @@ export default function HomePage() {
     }, 60_000);
     return () => clearInterval(timer);
   }, [dbReady, dbAutoInsert, recordSnapshot]);
+
+  // Lazy-load DB history & Realtime only when user switches to Analytics tab
+  useEffect(() => {
+    if (activeTab !== "analytics") return undefined;
+
+    if (!hasLoadedHistoryRef.current) {
+      fetchMarketHistory({ incremental: false });
+    } else {
+      fetchMarketHistory({ incremental: true });
+    }
+
+    let supabase;
+    let channel;
+    try {
+      supabase = createSupabaseBrowserClient();
+      channel = supabase
+        .channel("home_analytics_market_data")
+        .on(
+          "postgres_changes",
+          { event: "INSERT", schema: "public", table: "market_data" },
+          () => {
+            fetchMarketHistory({ incremental: true });
+          }
+        )
+        .subscribe();
+    } catch {
+      // Ignore if Realtime is unavailable
+    }
+
+    return () => {
+      if (supabase && channel) {
+        supabase.removeChannel(channel);
+      }
+    };
+  }, [activeTab, fetchMarketHistory]);
 
   const allList = useMemo(
     () => (Array.isArray(data?.indexContributionList) ? data.indexContributionList : []),
@@ -302,9 +419,26 @@ export default function HomePage() {
         </div>
 
         <div className="actions">
-          <Link href="/analytics" className="btn analytics-link-btn">
-            📊 Analytics
-          </Link>
+          <div className="view-switcher" role="tablist" aria-label="Dashboard sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "dashboard"}
+              className={`switch-tab ${activeTab === "dashboard" ? "active" : ""}`}
+              onClick={() => setActiveTab("dashboard")}
+            >
+              Live Dashboard
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "analytics"}
+              className={`switch-tab ${activeTab === "analytics" ? "active" : ""}`}
+              onClick={() => setActiveTab("analytics")}
+            >
+              Analytics
+            </button>
+          </div>
           <button
             type="button"
             className={`btn db-toggle ${dbError ? "db-err" : dbAutoInsert ? "db-on" : "db-off"}`}
@@ -346,144 +480,175 @@ export default function HomePage() {
         </div>
       </header>
 
-      <section className="summary-grid">
-        <div className="stat-card pos">
-          <div className="stat-label">Positive Contributors</div>
-          <div className="stat-value text-pos">{formatSigned(summary.posSum, " pts")}</div>
-          <div className="stat-sub">{rawPositive.length} gainers</div>
-        </div>
+      {activeTab === "dashboard" ? (
+        <>
+          <section className="summary-grid">
+            <div className="stat-card pos">
+              <div className="stat-label">Positive Contributors</div>
+              <div className="stat-value text-pos">{formatSigned(summary.posSum, " pts")}</div>
+              <div className="stat-sub">{rawPositive.length} gainers</div>
+            </div>
 
-        <div className={`stat-card net-featured ${summary.net >= 0 ? "is-pos" : "is-neg"}`}>
-          <div className="stat-label">Net NIFTY 50 Contribution</div>
-          <div className={`stat-value-lg ${summary.net >= 0 ? "text-pos" : "text-neg"}`}>
-            {formatSigned(summary.net, " pts")}
-          </div>
-          <div className="stat-sub">
-            <span className="text-pos">
-              {rawPositive.length} Positive ({formatSigned(summary.posSum, " pts")})
-            </span>{" "}
-            /{" "}
-            <span className="text-neg">
-              {rawNegative.length} Negative ({formatSigned(summary.negSum, " pts")})
-            </span>{" "}
-            ({allList.length} total)
-          </div>
-          <div className="breadth-track">
-            <div className="breadth-fill" style={{ width: `${summary.posPct}%` }} />
-          </div>
-        </div>
+            <div className={`stat-card net-featured ${summary.net >= 0 ? "is-pos" : "is-neg"}`}>
+              <div className="stat-label">Net NIFTY 50 Contribution</div>
+              <div className={`stat-value-lg ${summary.net >= 0 ? "text-pos" : "text-neg"}`}>
+                {formatSigned(summary.net, " pts")}
+              </div>
+              <div className="stat-sub">
+                <span className="text-pos">
+                  {rawPositive.length} Positive ({formatSigned(summary.posSum, " pts")})
+                </span>{" "}
+                /{" "}
+                <span className="text-neg">
+                  {rawNegative.length} Negative ({formatSigned(summary.negSum, " pts")})
+                </span>{" "}
+                ({allList.length} total)
+              </div>
+              <div className="breadth-track">
+                <div className="breadth-fill" style={{ width: `${summary.posPct}%` }} />
+              </div>
+            </div>
 
-        <div className="stat-card neg">
-          <div className="stat-label">Negative Contributors</div>
-          <div className="stat-value text-neg">{formatSigned(summary.negSum, " pts")}</div>
-          <div className="stat-sub">{rawNegative.length} losers</div>
-        </div>
-      </section>
+            <div className="stat-card neg">
+              <div className="stat-label">Negative Contributors</div>
+              <div className="stat-value text-neg">{formatSigned(summary.negSum, " pts")}</div>
+              <div className="stat-sub">{rawNegative.length} losers</div>
+            </div>
+          </section>
 
-      <button
-        type="button"
-        className="mobile-controls-toggle"
-        onClick={() => setShowMobileControls((v) => !v)}
-      >
-        {showMobileControls ? "▾ Hide options" : "▸ Show options"}
-      </button>
-
-      <section className={`toolbar ${showMobileControls ? "mobile-open" : ""}`}>
-        <div className="toolbar-group">
-          <input
-            type="text"
-            className="input"
-            placeholder="Search symbol..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          <select
-            className="select"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value)}
+          <button
+            type="button"
+            className="mobile-controls-toggle"
+            onClick={() => setShowMobileControls((v) => !v)}
           >
-            <option value="contribution">Sort by Contribution</option>
-            <option value="pct">Sort by % Change</option>
-            <option value="ltp">Sort by LTP</option>
-          </select>
-        </div>
+            {showMobileControls ? "▾ Hide options" : "▸ Show options"}
+          </button>
 
-        <div className="toolbar-group">
-          {STOCK_DESIGNS.map((d) => (
-            <button
-              key={d.key}
-              type="button"
-              className={`btn ${design === d.key ? "active" : ""}`}
-              onClick={() => setDesign(d.key)}
+          <section className={`toolbar ${showMobileControls ? "mobile-open" : ""}`}>
+            <div className="toolbar-group">
+              <input
+                type="text"
+                className="input"
+                placeholder="Search symbol..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <select
+                className="select"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+              >
+                <option value="contribution">Sort by Contribution</option>
+                <option value="pct">Sort by % Change</option>
+                <option value="ltp">Sort by LTP</option>
+              </select>
+            </div>
+
+            <div className="toolbar-group">
+              {STOCK_DESIGNS.map((d) => (
+                <button
+                  key={d.key}
+                  type="button"
+                  className={`btn ${design === d.key ? "active" : ""}`}
+                  onClick={() => setDesign(d.key)}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="toolbar-group">
+              <button
+                type="button"
+                className={`btn ${viewMode === "split" ? "active" : ""}`}
+                onClick={() => setViewMode("split")}
+              >
+                Positive &amp; Negative
+              </button>
+              <button
+                type="button"
+                className={`btn ${viewMode === "all" ? "active" : ""}`}
+                onClick={() => setViewMode("all")}
+              >
+                All ({allList.length})
+              </button>
+            </div>
+          </section>
+
+          {loading && <div className="status-box">Loading NIFTY 50 contributions...</div>}
+          {!loading && error && <div className="status-box error">{error}</div>}
+
+          {!loading && !error && viewMode === "split" && (
+            <section
+              className={
+                design === "bars" || design === "tiles" || design === "pills"
+                  ? `split-grid split-side-mobile split-${design}`
+                  : "split-grid"
+              }
             >
-              {d.label}
+              <ContributionPanel
+                title="Positive"
+                items={positiveItems}
+                variant="pos"
+                totalPoints={summary.posSum}
+                maxAbs={maxAbs}
+                emptyText="No positive contributors match your filter."
+                design={design}
+                barDir="left"
+              />
+              <ContributionPanel
+                title="Negative"
+                items={negativeItems}
+                variant="neg"
+                totalPoints={summary.negSum}
+                maxAbs={maxAbs}
+                emptyText="No negative contributors match your filter."
+                design={design}
+                barDir="right"
+              />
+            </section>
+          )}
+
+          {!loading && !error && viewMode === "all" && (
+            <ContributionPanel
+              title="All NIFTY 50 Contributors"
+              items={combinedItems}
+              variant="neutral"
+              totalPoints={summary.net}
+              maxAbs={maxAbs}
+              emptyText="No stocks match your filter."
+              design={design}
+              barDir="auto"
+            />
+          )}
+        </>
+      ) : (
+        <div className="analytics-tab-wrap">
+          <div className="analytics-live-strip">
+            <span>
+              Live Net:{" "}
+              <strong className={summary.net >= 0 ? "text-pos" : "text-neg"}>
+                {formatSigned(summary.net, " pts")}
+              </strong>{" "}
+              ({rawPositive.length}+ / {rawNegative.length}-)
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => fetchMarketHistory({ incremental: false })}
+            >
+              Refresh DB History
             </button>
-          ))}
-        </div>
-
-        <div className="toolbar-group">
-          <button
-            type="button"
-            className={`btn ${viewMode === "split" ? "active" : ""}`}
-            onClick={() => setViewMode("split")}
-          >
-            Positive &amp; Negative
-          </button>
-          <button
-            type="button"
-            className={`btn ${viewMode === "all" ? "active" : ""}`}
-            onClick={() => setViewMode("all")}
-          >
-            All ({allList.length})
-          </button>
-        </div>
-      </section>
-
-      {loading && <div className="status-box">Loading NIFTY 50 contributions...</div>}
-      {!loading && error && <div className="status-box error">{error}</div>}
-
-      {!loading && !error && viewMode === "split" && (
-        <section
-          className={
-            design === "bars" || design === "tiles" || design === "pills"
-              ? `split-grid split-side-mobile split-${design}`
-              : "split-grid"
-          }
-        >
-          <ContributionPanel
-            title="Positive"
-            items={positiveItems}
-            variant="pos"
-            totalPoints={summary.posSum}
-            maxAbs={maxAbs}
-            emptyText="No positive contributors match your filter."
-            design={design}
-            barDir="left"
+          </div>
+          <IntradayAnalytics
+            rows={historyRows}
+            istDate={historyIstDate}
+            loading={historyLoading}
+            error={historyError}
+            onSaveNow={() => recordSnapshot({ force: true })}
+            savingNow={dbSaving}
           />
-          <ContributionPanel
-            title="Negative"
-            items={negativeItems}
-            variant="neg"
-            totalPoints={summary.negSum}
-            maxAbs={maxAbs}
-            emptyText="No negative contributors match your filter."
-            design={design}
-            barDir="right"
-          />
-        </section>
-      )}
-
-      {!loading && !error && viewMode === "all" && (
-        <ContributionPanel
-          title="All NIFTY 50 Contributors"
-          items={combinedItems}
-          variant="neutral"
-          totalPoints={summary.net}
-          maxAbs={maxAbs}
-          emptyText="No stocks match your filter."
-          design={design}
-          barDir="auto"
-        />
+        </div>
       )}
     </main>
   );
