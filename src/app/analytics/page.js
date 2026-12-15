@@ -162,6 +162,11 @@ export default function AnalyticsPage() {
         </div>
       )}
 
+      <p className="disclaimer-banner">
+        ★ Disclaimer: For learning &amp; educational purposes only — not financial advice. All
+        market data &amp; APIs are owned by their respective providers/servers.
+      </p>
+
       <header className="header">
         <div>
           <h1 className="title">AlgoAnalysis — Intraday Options &amp; Movers Analytics</h1>

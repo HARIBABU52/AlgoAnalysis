@@ -89,12 +89,16 @@ export default function HomePage() {
   const [dbSaving, setDbSaving] = useState(false);
   const [dbError, setDbError] = useState("");
   const [lastDbSaved, setLastDbSaved] = useState("");
+  const [giftEnabled, setGiftEnabled] = useState(false);
+  const [giftReady, setGiftReady] = useState(false);
+  const [giftNifty, setGiftNifty] = useState(null);
   const [historyRows, setHistoryRows] = useState([]);
   const [historyIstDate, setHistoryIstDate] = useState("");
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [insertFlash, setInsertFlash] = useState("");
   const isFetchingRef = useRef(false);
+  const isFetchingGiftRef = useRef(false);
   const isSavingDbRef = useRef(false);
   const latestPayloadRef = useRef(null);
   const flashTimerRef = useRef(null);
@@ -229,6 +233,23 @@ export default function HomePage() {
     [appendRowsDeduped, showInsertFlash]
   );
 
+  const fetchGiftNifty = useCallback(async () => {
+    if (isFetchingGiftRef.current) return;
+    isFetchingGiftRef.current = true;
+    try {
+      const res = await fetch("/api/giftnifty", { cache: "no-store" });
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json?.giftNifty) {
+        setGiftNifty(json.giftNifty);
+      }
+    } catch {
+      // Keep dashboard resilient if Gift Nifty endpoint is temporarily unreachable
+    } finally {
+      isFetchingGiftRef.current = false;
+    }
+  }, []);
+
   const fetchPoints = useCallback(async () => {
     if (isFetchingRef.current) return;
     isFetchingRef.current = true;
@@ -257,10 +278,15 @@ export default function HomePage() {
       if (savedPref === "true") {
         setDbAutoInsert(true);
       }
+      const savedGift = window.localStorage.getItem("algoanalysis_gift_enabled");
+      if (savedGift === "true") {
+        setGiftEnabled(true);
+      }
     } catch {
       // Ignore storage errors
     } finally {
       setDbReady(true);
+      setGiftReady(true);
     }
   }, []);
 
@@ -274,14 +300,33 @@ export default function HomePage() {
   }, [dbAutoInsert, dbReady]);
 
   useEffect(() => {
+    if (!giftReady) return;
+    try {
+      window.localStorage.setItem("algoanalysis_gift_enabled", String(giftEnabled));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [giftEnabled, giftReady]);
+
+  useEffect(() => {
     fetchPoints();
   }, [fetchPoints]);
 
   useEffect(() => {
+    if (!giftReady || !giftEnabled) return;
+    fetchGiftNifty();
+  }, [giftReady, giftEnabled, fetchGiftNifty]);
+
+  useEffect(() => {
     if (!autoRefresh) return undefined;
-    const timer = setInterval(fetchPoints, refreshIntervalMs);
+    const timer = setInterval(() => {
+      fetchPoints();
+      if (giftEnabled) {
+        fetchGiftNifty();
+      }
+    }, refreshIntervalMs);
     return () => clearInterval(timer);
-  }, [autoRefresh, refreshIntervalMs, fetchPoints]);
+  }, [autoRefresh, refreshIntervalMs, giftEnabled, fetchPoints, fetchGiftNifty]);
 
   // 1-minute Postgres snapshot recorder runs continuously regardless of active tab
   useEffect(() => {
@@ -407,6 +452,10 @@ export default function HomePage() {
           {insertFlash}
         </div>
       )}
+      <p className="disclaimer-banner">
+        ★ Disclaimer: For learning &amp; educational purposes only — not financial advice. All
+        market data &amp; APIs are owned by their respective providers/servers.
+      </p>
       <header className="header">
         <div>
           <h1 className="title">AlgoAnalysis — NIFTY 50 Points Contribution</h1>
@@ -474,7 +523,27 @@ export default function HomePage() {
           >
             Auto {refreshIntervalMs / 1000}s: {autoRefresh ? "ON" : "OFF"}
           </button>
-          <button type="button" className="btn primary" onClick={fetchPoints}>
+          <label
+            className={`btn gift-toggle ${giftEnabled ? "active" : ""}`}
+            title="Enable or disable Gift Nifty API calls"
+          >
+            <input
+              type="checkbox"
+              checked={giftEnabled}
+              onChange={(e) => setGiftEnabled(e.target.checked)}
+            />
+            <span>G</span>
+          </label>
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              fetchPoints();
+              if (giftEnabled) {
+                fetchGiftNifty();
+              }
+            }}
+          >
             Refresh
           </button>
         </div>
@@ -507,6 +576,27 @@ export default function HomePage() {
               <div className="breadth-track">
                 <div className="breadth-fill" style={{ width: `${summary.posPct}%` }} />
               </div>
+              {giftEnabled && giftNifty && (
+                <div className="gift-nifty-strip">
+                  <span className="gift-nifty-tag">GIFT NIFTY</span>
+                  <strong className="gift-nifty-price">
+                    {Number(giftNifty.lastprice || 0).toLocaleString("en-IN", {
+                      maximumFractionDigits: 2,
+                    })}
+                  </strong>
+                  <span
+                    className={`gift-nifty-chg ${
+                      Number(giftNifty.daychange) >= 0 ? "text-pos" : "text-neg"
+                    }`}
+                  >
+                    {formatSigned(giftNifty.daychange, "")} (
+                    {formatSigned(giftNifty.perchange, "%")})
+                  </span>
+                  {giftNifty.timestmp && (
+                    <span className="gift-nifty-time">• {giftNifty.timestmp}</span>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="stat-card neg">
