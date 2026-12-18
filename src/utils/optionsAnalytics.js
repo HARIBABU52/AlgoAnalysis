@@ -1,3 +1,6 @@
+import { NIFTY50_WEIGHTS, WEIGHT_MAP } from "./niftyWeights.js";
+export { NIFTY50_WEIGHTS };
+
 /**
  * Returns the start and end ISO timestamps for the current calendar day in IST (Asia/Kolkata).
  */
@@ -53,6 +56,143 @@ function extractStockMap(row) {
   return map;
 }
 
+function buildCohortCatch(cohortDefs, rowsWithStocks, tileMap, latestNet, rankOffset = 0) {
+  const symbolSet = new Set(cohortDefs.map((d) => d.symbol));
+  const totalWeightPct = cohortDefs.reduce((s, d) => s + d.weight, 0);
+
+  const stocks = cohortDefs.map((def, idx) => {
+    const live = tileMap.get(def.symbol);
+    const contrib = live ? live.contribution : 0;
+    const d1 = live ? live.delta1m : null;
+    const d5 = live ? live.delta5m : null;
+    let pulse = "Steady";
+    if ((d1 ?? 0) >= 0.4 || (d5 ?? 0) >= 1.2) pulse = "Fast Push ↑";
+    else if ((d1 ?? 0) <= -0.4 || (d5 ?? 0) <= -1.2) pulse = "Fast Drag ↓";
+    else if ((d1 ?? 0) > 0.05) pulse = "Ticking ↑";
+    else if ((d1 ?? 0) < -0.05) pulse = "Ticking ↓";
+
+    return {
+      rank: rankOffset + idx + 1,
+      symbol: def.symbol,
+      weight: def.weight,
+      sector: getSectorName(def.symbol),
+      ltp: live?.ltp ?? 0,
+      changepct: live?.changepct ?? 0,
+      contribution: contrib,
+      delta1m: d1,
+      delta5m: d5,
+      delta15m: live?.delta15m ?? null,
+      delta1h: live?.delta1h ?? null,
+      deltaOpen: live?.deltaOpen ?? null,
+      pulse,
+    };
+  });
+
+  const posPoints = stocks.reduce((s, x) => s + (x.contribution > 0 ? x.contribution : 0), 0);
+  const negPoints = stocks.reduce((s, x) => s + (x.contribution < 0 ? x.contribution : 0), 0);
+  const netPoints = posPoints + negPoints;
+  const posCount = stocks.filter((x) => x.contribution > 0).length;
+  const negCount = stocks.filter((x) => x.contribution < 0).length;
+  const shareOfNiftyPct =
+    Math.abs(latestNet) > 0.2 ? (netPoints / latestNet) * 100 : 0;
+
+  const series = rowsWithStocks.map((row) => {
+    const map = extractStockMap(row);
+    let pos = 0;
+    let neg = 0;
+    let pCount = 0;
+    let nCount = 0;
+    for (const sym of symbolSet) {
+      const item = map.get(sym);
+      if (!item) continue;
+      if (item.contribution > 0) {
+        pos += item.contribution;
+        pCount += 1;
+      } else if (item.contribution < 0) {
+        neg += item.contribution;
+        nCount += 1;
+      }
+    }
+    return {
+      timeLabel: formatIstTime(row.fetched_at),
+      fetchedAt: row.fetched_at,
+      pos,
+      neg,
+      net: pos + neg,
+      posCount: pCount,
+      negCount: nCount,
+    };
+  });
+
+  const sumField = (key) => {
+    const valid = stocks.filter((x) => x[key] !== null && x[key] !== undefined);
+    return valid.length > 0 ? valid.reduce((s, x) => s + x[key], 0) : null;
+  };
+  const prevSeriesPt = series.length >= 2 ? series[series.length - 2] : null;
+  const prevNetDelta = prevSeriesPt ? netPoints - prevSeriesPt.net : null;
+  const prevPosDelta = prevSeriesPt ? posPoints - prevSeriesPt.pos : null;
+  const prevNegDelta = prevSeriesPt ? negPoints - prevSeriesPt.neg : null;
+  const delta1m = sumField("delta1m") ?? 0;
+  const delta5m = sumField("delta5m") ?? 0;
+  const delta15m = sumField("delta15m");
+  const delta1h = sumField("delta1h");
+
+  let moveDirection = "moving FLAT ↔";
+  let moveTone = "neutral";
+  if (delta5m >= 0.4 || (Math.abs(delta5m) < 0.4 && delta1m >= 0.25)) {
+    moveDirection = "pushing UP ↑";
+    moveTone = "bull";
+  } else if (delta5m <= -0.4 || (Math.abs(delta5m) < 0.4 && delta1m <= -0.25)) {
+    moveDirection = "dragging DOWN ↓";
+    moveTone = "bear";
+  } else if (netPoints >= 1) {
+    moveDirection = "holding POSITIVE ↑";
+    moveTone = "bull";
+  } else if (netPoints <= -1) {
+    moveDirection = "holding NEGATIVE ↓";
+    moveTone = "bear";
+  }
+
+  let verdict = "Mixed / Split";
+  let tone = "neutral";
+  if (posCount === stocks.length) {
+    verdict = `All ${posCount}/${stocks.length} Heavyweights Bullish`;
+    tone = "bull";
+  } else if (negCount === stocks.length) {
+    verdict = `All ${negCount}/${stocks.length} Heavyweights Bearish`;
+    tone = "bear";
+  } else if (posCount >= Math.ceil(stocks.length * 0.7) && netPoints > 0) {
+    verdict = `Strong Bullish Cohort (${posCount}/${stocks.length}+)`;
+    tone = "bull";
+  } else if (negCount >= Math.ceil(stocks.length * 0.7) && netPoints < 0) {
+    verdict = `Strong Bearish Cohort (${negCount}/${stocks.length}-)`;
+    tone = "bear";
+  }
+
+  return {
+    totalWeightPct,
+    posPoints,
+    negPoints,
+    netPoints,
+    posCount,
+    negCount,
+    shareOfNiftyPct,
+    prevNetDelta,
+    prevPosDelta,
+    prevNegDelta,
+    delta1m,
+    delta5m,
+    delta15m,
+    delta1h,
+    moveDirection,
+    moveTone,
+    verdict,
+    tone,
+    stocks,
+    series,
+  };
+}
+
 const SECTOR_MAP = {
   HDFCBANK: "Banks & Fin",
   ICICIBANK: "Banks & Fin",
@@ -66,6 +206,7 @@ const SECTOR_MAP = {
   SHRIRAMFIN: "Banks & Fin",
   SBILIFE: "Banks & Fin",
   HDFCLIFE: "Banks & Fin",
+  BSE: "Banks & Fin",
   TCS: "IT",
   INFY: "IT",
   HCLTECH: "IT",
@@ -106,6 +247,9 @@ const SECTOR_MAP = {
   DRREDDY: "Consumer & Pharma",
   APOLLOHOSP: "Consumer & Pharma",
   BHARTIARTL: "Consumer & Pharma",
+  ETERNAL: "Consumer & Pharma",
+  INDIGO: "Auto & Mfg",
+  MAXHEALTH: "Consumer & Pharma",
 };
 
 function getSectorName(symbol) {
@@ -991,11 +1135,13 @@ export function computeIntradayAnalytics(rawRows) {
 
   // All-Stocks Multi-Timeframe Tiles (Current Pts + 1m, 5m, 15m, 1h deltas)
   const hasStockHistory = rowsWithStocks.length >= 2;
+  const prevStockRow = hasStockHistory ? rowsWithStocks[rowsWithStocks.length - 2] : null;
   const stockRef1m = hasStockHistory ? findRowMinutesAgo(rowsWithStocks, latestMs, 1) : null;
   const stockRef5m = hasStockHistory ? findRowMinutesAgo(rowsWithStocks, latestMs, 5) : null;
   const stockRef15m = hasStockHistory ? findRowMinutesAgo(rowsWithStocks, latestMs, 15) : null;
   const stockRef1h = hasStockHistory ? findRowMinutesAgo(rowsWithStocks, latestMs, 60) : null;
 
+  const mapPrev = prevStockRow ? extractStockMap(prevStockRow) : null;
   const map1m = stockRef1m ? extractStockMap(stockRef1m) : null;
   const map5m = stockRef5m ? extractStockMap(stockRef5m) : null;
   const map15m = stockRef15m ? extractStockMap(stockRef15m) : null;
@@ -1005,6 +1151,7 @@ export function computeIntradayAnalytics(rawRows) {
     ref ? Math.max(0, Math.round((latestMs - new Date(ref.fetched_at).getTime()) / 60_000)) : 0;
 
   const tileSpans = {
+    prev: spanMins(prevStockRow),
     m1: spanMins(stockRef1m),
     m5: spanMins(stockRef5m),
     m15: spanMins(stockRef15m),
@@ -1015,10 +1162,12 @@ export function computeIntradayAnalytics(rawRows) {
   const allStockTiles = [...latestStocks.values()]
     .map((cur) => ({
       symbol: cur.symbol,
+      weight: WEIGHT_MAP.get(cur.symbol) ?? null,
       sector: getSectorName(cur.symbol),
       ltp: cur.ltp,
       changepct: cur.changepct,
       contribution: cur.contribution,
+      deltaPrev: mapPrev?.has(cur.symbol) ? cur.contribution - mapPrev.get(cur.symbol).contribution : null,
       delta1m: map1m?.has(cur.symbol) ? cur.contribution - map1m.get(cur.symbol).contribution : null,
       delta5m: map5m?.has(cur.symbol) ? cur.contribution - map5m.get(cur.symbol).contribution : null,
       delta15m: map15m?.has(cur.symbol) ? cur.contribution - map15m.get(cur.symbol).contribution : null,
@@ -1029,6 +1178,13 @@ export function computeIntradayAnalytics(rawRows) {
           : null,
     }))
     .sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution));
+
+  const tileMap = new Map(allStockTiles.map((t) => [t.symbol, t]));
+  const heavyweightCatch = {
+    top5: buildCohortCatch(NIFTY50_WEIGHTS.slice(0, 5), rowsWithStocks, tileMap, latest.net, 0),
+    top10: buildCohortCatch(NIFTY50_WEIGHTS.slice(0, 10), rowsWithStocks, tileMap, latest.net, 0),
+    rest: buildCohortCatch(NIFTY50_WEIGHTS.slice(10), rowsWithStocks, tileMap, latest.net, 10),
+  };
 
   const stockMovers1m = [];
   if (hasStockHistory && map1m) {
@@ -1050,11 +1206,189 @@ export function computeIntradayAnalytics(rawRows) {
     stockMovers1m.sort((a, b) => Math.abs(b.contribDelta) - Math.abs(a.contribDelta));
   }
 
+  // Clear View on Moments: Momentum Radar Gauge, Intraday Timeline & Top Spikes
+  const distToHod = Math.max(0, dayHigh - latest.net);
+  const distToLod = Math.max(0, latest.net - dayLow);
+  let proximityAlert = "Mid-Range Flow";
+  let proximityTone = "neutral";
+  if (points.length >= 3 && dayRange > 3 && distToHod <= 2.5) {
+    proximityAlert = "Testing HOD (Breakout Watch)";
+    proximityTone = "bull";
+  } else if (points.length >= 3 && dayRange > 3 && distToLod <= 2.5) {
+    proximityAlert = "Testing LOD (Breakdown Watch)";
+    proximityTone = "bear";
+  } else if (delta1m > 0.5 && delta5m > 0.5 && delta15m < -2) {
+    proximityAlert = "Early Reversal Up (1m–5m ↑ vs 15m ↓)";
+    proximityTone = "bull";
+  } else if (delta1m < -0.5 && delta5m < -0.5 && delta15m > 2) {
+    proximityAlert = "Early Reversal Down (1m–5m ↓ vs 15m ↑)";
+    proximityTone = "bear";
+  }
+
+  const norm1m = Math.max(-1, Math.min(1, delta1m / Math.max(2, tickVol * 1.5)));
+  const norm5m = Math.max(-1, Math.min(1, delta5m / Math.max(4, tickVol * 3)));
+  const normBreadth = Math.max(-1, Math.min(1, breadthDelta5m / 6));
+  const normRange = (rangePosPct - 50) / 50;
+  const momentScore =
+    points.length >= 2
+      ? Math.round((norm1m * 0.35 + norm5m * 0.3 + normBreadth * 0.2 + normRange * 0.15) * 100)
+      : 0;
+
+  let momentLabel = "Neutral / Coiling";
+  let momentTone = "neutral";
+  if (momentScore >= 55) {
+    momentLabel = "Strong Bullish Surge";
+    momentTone = "bull";
+  } else if (momentScore >= 20) {
+    momentLabel = "Bullish Momentum";
+    momentTone = "bull";
+  } else if (momentScore <= -55) {
+    momentLabel = "Strong Bearish Flush";
+    momentTone = "bear";
+  } else if (momentScore <= -20) {
+    momentLabel = "Bearish Momentum";
+    momentTone = "bear";
+  }
+
+  const momentTimeline = [];
+  const stepSpikes = [];
+  if (points.length >= 2) {
+    let runningHigh = points[0].net;
+    let runningLow = points[0].net;
+
+    for (let i = 1; i < points.length; i += 1) {
+      const prev = points[i - 1];
+      const cur = points[i];
+      const stepDelta = cur.net - prev.net;
+      const breadthShift = cur.posCount - prev.posCount;
+      const ageMin = Math.max(
+        0,
+        Math.round((latestMs - new Date(cur.fetchedAt).getTime()) / 60_000)
+      );
+
+      if (Math.abs(stepDelta) >= 0.25) {
+        stepSpikes.push({
+          id: `spike-${cur.id ?? i}`,
+          timeLabel: cur.timeLabel,
+          ageMin,
+          stepDelta,
+          netAfter: cur.net,
+          breadthShift,
+          breadth: `${cur.posCount}+/${cur.negCount}-`,
+        });
+      }
+
+      if (prev.net <= 0 && cur.net > 0.25) {
+        momentTimeline.push({
+          id: `zcross-up-${i}`,
+          timeLabel: cur.timeLabel,
+          ageMin,
+          title: "Crossed Above 0 (+)",
+          detail: `Net turned positive (${cur.net.toFixed(2)} pts) · ${cur.posCount}+ / ${cur.negCount}-`,
+          severity: "bull",
+          net: cur.net,
+          delta: stepDelta,
+        });
+      } else if (prev.net >= 0 && cur.net < -0.25) {
+        momentTimeline.push({
+          id: `zcross-dn-${i}`,
+          timeLabel: cur.timeLabel,
+          ageMin,
+          title: "Cracked Below 0 (−)",
+          detail: `Net turned negative (${cur.net.toFixed(2)} pts) · ${cur.posCount}+ / ${cur.negCount}-`,
+          severity: "bear",
+          net: cur.net,
+          delta: stepDelta,
+        });
+      }
+
+      if (cur.net > runningHigh + 1.5) {
+        runningHigh = cur.net;
+        momentTimeline.push({
+          id: `hod-${i}`,
+          timeLabel: cur.timeLabel,
+          ageMin,
+          title: "New Session High (HOD)",
+          detail: `Pushed to ${cur.net.toFixed(2)} pts (+${stepDelta.toFixed(2)} step)`,
+          severity: "bull",
+          net: cur.net,
+          delta: stepDelta,
+        });
+      } else if (cur.net < runningLow - 1.5) {
+        runningLow = cur.net;
+        momentTimeline.push({
+          id: `lod-${i}`,
+          timeLabel: cur.timeLabel,
+          ageMin,
+          title: "New Session Low (LOD)",
+          detail: `Dropped to ${cur.net.toFixed(2)} pts (${stepDelta.toFixed(2)} step)`,
+          severity: "bear",
+          net: cur.net,
+          delta: stepDelta,
+        });
+      }
+
+      if (tickVol > 0.05 && Math.abs(stepDelta) >= tickVol * 1.8) {
+        momentTimeline.push({
+          id: `volspike-${i}`,
+          timeLabel: cur.timeLabel,
+          ageMin,
+          title: stepDelta > 0 ? "Bullish Vol Spike" : "Bearish Vol Spike",
+          detail: `${stepDelta > 0 ? "+" : ""}${stepDelta.toFixed(2)} pts (${(
+            Math.abs(stepDelta) / tickVol
+          ).toFixed(1)}× σ) → ${cur.net.toFixed(2)} pts`,
+          severity: stepDelta > 0 ? "bull" : "bear",
+          net: cur.net,
+          delta: stepDelta,
+        });
+      }
+
+      if (Math.abs(breadthShift) >= 3) {
+        momentTimeline.push({
+          id: `bsurge-${i}`,
+          timeLabel: cur.timeLabel,
+          ageMin,
+          title: breadthShift > 0 ? "Breadth Surge ↑" : "Breadth Drop ↓",
+          detail: `${breadthShift > 0 ? "+" : ""}${breadthShift} stocks shifted (now ${cur.posCount}+/${cur.negCount}-)`,
+          severity: "warn",
+          net: cur.net,
+          delta: stepDelta,
+        });
+      }
+    }
+  }
+
+  momentTimeline.reverse();
+  stepSpikes.sort((a, b) => Math.abs(b.stepDelta) - Math.abs(a.stepDelta));
+
+  const momentView = {
+    score: momentScore,
+    label: momentLabel,
+    tone: momentTone,
+    distToHod,
+    distToLod,
+    proximityAlert,
+    proximityTone,
+    timeline: momentTimeline.slice(0, 20),
+    topSpikes: stepSpikes.slice(0, 8),
+  };
+
+  const prevPoint = points.length >= 2 ? points[points.length - 2] : null;
+  const prevNetDelta = prevPoint ? latest.net - prevPoint.net : null;
+  const prevPosDelta = prevPoint ? latest.pos - prevPoint.pos : null;
+  const prevNegDelta = prevPoint ? latest.neg - prevPoint.neg : null;
+  const prevTimeLabel = prevPoint ? prevPoint.timeLabel : null;
+
   return {
     count: points.length,
     points: chartPoints,
     latest,
     open,
+    prevPoint,
+    prevNetDelta,
+    prevPosDelta,
+    prevNegDelta,
+    prevTimeLabel,
     dayHigh,
     dayLow,
     dayHighTime,
@@ -1092,6 +1426,8 @@ export function computeIntradayAnalytics(rawRows) {
     timeframeCatcher,
     allStockTiles,
     tileSpans,
+    heavyweightCatch,
+    momentView,
     signals,
     stockMovers1m: stockMovers1m.slice(0, 8),
     stockMovers: stockMovers.slice(0, 8),

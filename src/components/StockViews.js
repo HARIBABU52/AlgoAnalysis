@@ -6,6 +6,38 @@ export function formatSigned(value, suffix = "") {
   return `${sign}${num.toFixed(2)}${suffix}`;
 }
 
+export function formatDeltaArrow(value, suffix = "", threshold = 0.005) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+    return null;
+  }
+  const num = Number(value);
+  if (num > threshold) return `↑ +${num.toFixed(2)}${suffix}`;
+  if (num < -threshold) return `↓ ${num.toFixed(2)}${suffix}`;
+  return `→ 0.00${suffix}`;
+}
+
+export function DeltaBadge({ delta, suffix = "", threshold = 0.01, showFlat = false, title = "" }) {
+  if (delta === null || delta === undefined || !Number.isFinite(Number(delta))) {
+    return null;
+  }
+  const num = Number(delta);
+  if (!showFlat && Math.abs(num) < threshold) {
+    return null;
+  }
+  const dir = num > threshold ? "pos" : num < -threshold ? "neg" : "flat";
+  const text = formatDeltaArrow(num, suffix, threshold);
+  return (
+    <span className={`delta-chip ${dir}`} title={title || undefined}>
+      {text}
+    </span>
+  );
+}
+
+function getStockDelta(prevMap, symbol, contrib) {
+  if (!prevMap || !symbol || !prevMap.has(symbol)) return null;
+  return contrib - prevMap.get(symbol).contribution;
+}
+
 function getTileBackground(pct) {
   const p = Number(pct) || 0;
   if (p >= 2) return "#4ade80";
@@ -17,7 +49,7 @@ function getTileBackground(pct) {
   return "#f87171";
 }
 
-export function TilesView({ items, maxAbs }) {
+export function TilesView({ items, maxAbs, prevMap }) {
   return (
     <div className="tiles-grid">
       {items.map((item) => {
@@ -25,6 +57,7 @@ export function TilesView({ items, maxAbs }) {
         const pct = Number(item.changepct) || 0;
         const width = Math.min(100, (Math.abs(contrib) / maxAbs) * 100);
         const isPos = contrib >= 0;
+        const delta = getStockDelta(prevMap, item.symbol, contrib);
 
         return (
           <div
@@ -37,7 +70,10 @@ export function TilesView({ items, maxAbs }) {
               <span className="tile-ltp">{item.ltp}</span>
             </div>
             <div className="tile-mid">
-              <span className="tile-contrib">{formatSigned(contrib, "")}</span>
+              <span className="tile-contrib-wrap">
+                <span className="tile-contrib">{formatSigned(contrib, "")}</span>
+                <DeltaBadge delta={delta} title="Change vs previous stored data" />
+              </span>
               <span className={`tile-pct ${pct >= 0 ? "text-pos" : "text-neg"}`}>
                 {formatSigned(pct, "%")}
               </span>
@@ -58,7 +94,7 @@ export function TilesView({ items, maxAbs }) {
   );
 }
 
-export function BarsView({ items, maxAbs, barDir = "right" }) {
+export function BarsView({ items, maxAbs, barDir = "right", prevMap }) {
   return (
     <div className="bars-list">
       {items.map((item, idx) => {
@@ -66,6 +102,7 @@ export function BarsView({ items, maxAbs, barDir = "right" }) {
         const pct = Number(item.changepct) || 0;
         const width = Math.min(100, (Math.abs(contrib) / maxAbs) * 100);
         const isPos = contrib >= 0;
+        const delta = getStockDelta(prevMap, item.symbol, contrib);
         const dirClass =
           barDir === "left"
             ? "dir-left"
@@ -84,6 +121,7 @@ export function BarsView({ items, maxAbs, barDir = "right" }) {
                 <span className="tile-ltp">LTP {item.ltp}</span>
               </div>
               <div className="bar-row-right">
+                <DeltaBadge delta={delta} title="Change vs previous stored data" />
                 <span className={`pct-chip ${pct >= 0 ? "pos" : "neg"}`}>
                   {formatSigned(pct, "%")}
                 </span>
@@ -108,18 +146,20 @@ export function BarsView({ items, maxAbs, barDir = "right" }) {
   );
 }
 
-export function PillsView({ items }) {
+export function PillsView({ items, prevMap }) {
   return (
     <div className="pills-wrap">
       {items.map((item) => {
         const contrib = Number(item.contribution) || 0;
         const pct = Number(item.changepct) || 0;
         const isPos = contrib >= 0;
+        const delta = getStockDelta(prevMap, item.symbol, contrib);
 
         return (
           <div key={item.symbol} className={`stock-pill ${isPos ? "pos" : "neg"}`}>
             <span>{item.symbol}</span>
             <span>{formatSigned(contrib, "")}</span>
+            <DeltaBadge delta={delta} title="Change vs previous stored data" />
             <span>({formatSigned(pct, "%")})</span>
             <span className="pill-ltp">{item.ltp}</span>
           </div>
@@ -129,7 +169,7 @@ export function PillsView({ items }) {
   );
 }
 
-export function TableView({ items, maxAbs }) {
+export function TableView({ items, maxAbs, prevMap }) {
   return (
     <div className="table-wrap">
       <table className="table">
@@ -139,6 +179,7 @@ export function TableView({ items, maxAbs }) {
             <th>LTP</th>
             <th>% Change</th>
             <th>Contribution</th>
+            <th>vs Prev</th>
             <th className="col-impact">Impact</th>
           </tr>
         </thead>
@@ -148,6 +189,8 @@ export function TableView({ items, maxAbs }) {
             const pct = Number(item.changepct) || 0;
             const width = Math.min(100, (Math.abs(contrib) / maxAbs) * 100);
             const isItemPos = contrib >= 0;
+            const delta = getStockDelta(prevMap, item.symbol, contrib);
+            const deltaText = formatDeltaArrow(delta, "", 0.01);
 
             return (
               <tr key={item.symbol}>
@@ -160,6 +203,17 @@ export function TableView({ items, maxAbs }) {
                 </td>
                 <td className={isItemPos ? "text-pos" : "text-neg"}>
                   <strong>{formatSigned(contrib, "")}</strong>
+                </td>
+                <td
+                  className={
+                    delta === null || Math.abs(delta) < 0.01
+                      ? "tile-ltp"
+                      : delta > 0
+                      ? "text-pos"
+                      : "text-neg"
+                  }
+                >
+                  <strong>{deltaText || "—"}</strong>
                 </td>
                 <td className="col-impact">
                   <div className="bar-track">

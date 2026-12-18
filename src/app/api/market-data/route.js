@@ -134,6 +134,9 @@ export async function GET(request) {
           scalarRows[0].id,
           pickClosestId(60),
           pickClosestId(30),
+          pickClosestId(15),
+          pickClosestId(5),
+          pickClosestId(1),
           ...scalarRows.slice(-15).map((r) => r.id),
         ])
       );

@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { computeIntradayAnalytics } from "../utils/optionsAnalytics";
-import { formatSigned } from "./StockViews";
+import { DeltaBadge, formatDeltaArrow, formatSigned } from "./StockViews";
 
 function IntradayChart({ points, chartMode, onChangeMode, lookbackMin, onChangeLookback }) {
   const [hoverIdx, setHoverIdx] = useState(null);
@@ -309,6 +309,153 @@ function IntradayChart({ points, chartMode, onChangeMode, lookbackMin, onChangeL
   );
 }
 
+function CohortSparkGraph({ series, label }) {
+  const [hoverIdx, setHoverIdx] = useState(null);
+
+  const graph = useMemo(() => {
+    if (!Array.isArray(series) || series.length < 2) return null;
+    const W = 460;
+    const H = 165;
+    const pad = { top: 14, right: 12, bottom: 24, left: 42 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    const allVals = series.flatMap((p) => [p.net, p.pos, Math.abs(p.neg), 0]);
+    let minY = Math.min(...allVals);
+    let maxY = Math.max(...allVals);
+    const yPad = Math.max(1.5, (maxY - minY) * 0.14);
+    minY -= yPad;
+    maxY += yPad;
+
+    const mapX = (i) => pad.left + (i / Math.max(1, series.length - 1)) * plotW;
+    const mapY = (v) => pad.top + ((maxY - v) / Math.max(0.01, maxY - minY)) * plotH;
+
+    const pathOf = (fn) =>
+      series
+        .map((p, i) => `${i === 0 ? "M" : "L"}${mapX(i).toFixed(1)},${mapY(fn(p)).toFixed(1)}`)
+        .join(" ");
+
+    return {
+      W,
+      H,
+      pad,
+      minY,
+      maxY,
+      zeroY: mapY(0),
+      netPath: pathOf((p) => p.net),
+      posPath: pathOf((p) => p.pos),
+      negPath: pathOf((p) => Math.abs(p.neg)),
+      mapX,
+      mapY,
+    };
+  }, [series]);
+
+  if (!graph) {
+    return (
+      <div className="subpanel-empty">
+        Trend graph activates after 2+ stock-enriched snapshots.
+      </div>
+    );
+  }
+
+  const idx =
+    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < series.length
+      ? hoverIdx
+      : series.length - 1;
+  const pt = series[idx];
+
+  return (
+    <div className="cohort-graph-box">
+      <div className="cohort-graph-head">
+        <span>
+          <strong>{pt.timeLabel}</strong> · Net{" "}
+          <strong className={pt.net >= 0 ? "text-pos" : "text-neg"}>
+            {formatSigned(pt.net, " pts")}
+          </strong>{" "}
+          (<span className="text-pos">+{pt.pos.toFixed(1)}</span> /{" "}
+          <span className="text-neg">{pt.neg.toFixed(1)}</span>)
+        </span>
+        <span className="legend-keys">
+          <span className="legend-dot cohort-net" /> Net
+          <span className="legend-dot net" /> +Pts
+          <span className="legend-dot bear" /> |−Pts|
+        </span>
+      </div>
+      <svg
+        className="cohort-svg"
+        viewBox={`0 0 ${graph.W} ${graph.H}`}
+        role="img"
+        aria-label={`${label} cohort intraday points graph`}
+      >
+        <rect
+          x={graph.pad.left}
+          y={graph.pad.top}
+          width={graph.W - graph.pad.left - graph.pad.right}
+          height={graph.H - graph.pad.top - graph.pad.bottom}
+          fill="#f8fafc"
+          stroke="#e2e8f0"
+        />
+        <line
+          x1={graph.pad.left}
+          y1={graph.zeroY}
+          x2={graph.W - graph.pad.right}
+          y2={graph.zeroY}
+          stroke="#94a3b8"
+          strokeDasharray="3 3"
+        />
+        <path d={graph.posPath} fill="none" stroke="#16a34a" strokeWidth="1.6" strokeOpacity="0.85" />
+        <path d={graph.negPath} fill="none" stroke="#dc2626" strokeWidth="1.6" strokeOpacity="0.85" />
+        <path d={graph.netPath} fill="none" stroke="#0f172a" strokeWidth="2.4" strokeLinejoin="round" />
+        <circle cx={graph.mapX(idx)} cy={graph.mapY(pt.net)} r="4" fill="#0f172a" stroke="#ffffff" strokeWidth="1.5" />
+        <text x={graph.pad.left - 5} y={graph.pad.top + 9} textAnchor="end" fontSize="9.5" fill="#64748b">
+          {formatSigned(graph.maxY, "")}
+        </text>
+        <text x={graph.pad.left - 5} y={graph.zeroY + 3} textAnchor="end" fontSize="9.5" fontWeight="700" fill="#475569">
+          0
+        </text>
+        <text x={graph.pad.left - 5} y={graph.H - graph.pad.bottom} textAnchor="end" fontSize="9.5" fill="#64748b">
+          {formatSigned(graph.minY, "")}
+        </text>
+        <text x={graph.pad.left} y={graph.H - 7} fontSize="9.5" fill="#64748b">
+          {series[0].timeLabel}
+        </text>
+        <text x={graph.W - graph.pad.right} y={graph.H - 7} textAnchor="end" fontSize="9.5" fill="#64748b">
+          {series[series.length - 1].timeLabel}
+        </text>
+        {series.map((s, i) => {
+          const w = (graph.W - graph.pad.left - graph.pad.right) / Math.max(1, series.length);
+          return (
+            <rect
+              key={`${s.fetchedAt}-${i}`}
+              x={Math.max(graph.pad.left, graph.mapX(i) - w / 2)}
+              y={graph.pad.top}
+              width={w}
+              height={graph.H - graph.pad.top - graph.pad.bottom}
+              fill="transparent"
+              onMouseEnter={() => setHoverIdx(i)}
+              onClick={() => setHoverIdx(i)}
+            />
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+function getCohortHeatStyle(pct, contrib) {
+  const p = Number(pct) || 0;
+  const c = Number(contrib) || 0;
+  if (p >= 2) return { bg: "#15803d", border: "#166534", text: "#ffffff", sub: "#dcfce7" };
+  if (p >= 1) return { bg: "#22c55e", border: "#16a34a", text: "#052e16", sub: "#064e3b" };
+  if (p > 0 || (p === 0 && c > 0)) {
+    return { bg: "#bbf7d0", border: "#4ade80", text: "#14532d", sub: "#166534" };
+  }
+  if (p === 0 && c === 0) return { bg: "#f1f5f9", border: "#cbd5e1", text: "#1e293b", sub: "#475569" };
+  if (p > -1) return { bg: "#fecaca", border: "#f87171", text: "#7f1d1d", sub: "#991b1b" };
+  if (p > -2) return { bg: "#ef4444", border: "#dc2626", text: "#ffffff", sub: "#fee2e2" };
+  return { bg: "#b91c1c", border: "#991b1b", text: "#ffffff", sub: "#fee2e2" };
+}
+
 export default function IntradayAnalytics({
   rows,
   istDate,
@@ -324,7 +471,24 @@ export default function IntradayAnalytics({
   const [tileSearch, setTileSearch] = useState("");
   const [tileFilter, setTileFilter] = useState("all");
   const [tileSort, setTileSort] = useState("current");
+  const [cohortMode, setCohortMode] = useState("top5");
+  const [momentTab, setMomentTab] = useState("live");
   const analytics = useMemo(() => computeIntradayAnalytics(rows), [rows]);
+
+  const cohortLabel =
+    cohortMode === "top5" ? "Top 5" : cohortMode === "top10" ? "Top 10" : "11–50";
+
+  const activeCohort =
+    cohortMode === "rest"
+      ? analytics.heavyweightCatch?.rest
+      : cohortMode === "top10"
+      ? analytics.heavyweightCatch?.top10
+      : analytics.heavyweightCatch?.top5;
+
+  const cohortMaxAbs = useMemo(() => {
+    if (!activeCohort?.stocks?.length) return 1;
+    return Math.max(1, ...activeCohort.stocks.map((s) => Math.abs(s.contribution) || 0));
+  }, [activeCohort]);
 
   const filteredStockTiles = useMemo(() => {
     const list = Array.isArray(analytics.allStockTiles) ? analytics.allStockTiles : [];
@@ -375,7 +539,10 @@ export default function IntradayAnalytics({
       >
         <div className="atile-top">
           <strong className="atile-symbol">{st.symbol}</strong>
-          <span className="tile-ltp">{st.ltp}</span>
+          <span className="tile-ltp">
+            {st.weight ? `${st.weight.toFixed(2)}% · ` : ""}
+            {st.ltp}
+          </span>
         </div>
 
         <div className="atile-mid">
@@ -386,6 +553,13 @@ export default function IntradayAnalytics({
             {formatSigned(st.changepct, "%")}
           </span>
         </div>
+
+        {st.deltaPrev !== null && st.deltaPrev !== undefined && (
+          <div className="atile-prev-row">
+            <span>vs Prev</span>
+            <DeltaBadge delta={st.deltaPrev} suffix=" pts" showFlat threshold={0.005} />
+          </div>
+        )}
 
         <div className="atile-tf-grid">
           {tfItems.map((tf) => (
@@ -402,7 +576,7 @@ export default function IntradayAnalytics({
                     : "atile-tf-flat"
                 }
               >
-                {tf.val === null ? "—" : formatSigned(tf.val, "")}
+                {tf.val === null ? "—" : formatDeltaArrow(tf.val, "")}
               </strong>
             </div>
           ))}
@@ -505,6 +679,350 @@ export default function IntradayAnalytics({
 
       {analytics.count > 0 && (
         <div className="analytics-body">
+          {activeCohort && (
+            <div className="subpanel hw-catch-panel">
+              <div className="subpanel-head analytics-tiles-head">
+                <div className="analytics-title-group">
+                  <strong>
+                    NIFTY 50 Heavyweight Catch ({cohortLabel})
+                  </strong>
+                  <span className="analytics-meta-chip">
+                    Combined Weight: {activeCohort.totalWeightPct.toFixed(2)}%
+                  </span>
+                  <span className={`orb-chip ${activeCohort.tone}`}>
+                    {activeCohort.verdict}
+                  </span>
+                </div>
+
+                <div className="flip-tabs">
+                  <button
+                    type="button"
+                    className={`flip-tab ${cohortMode === "top5" ? "active" : ""}`}
+                    onClick={() => setCohortMode("top5")}
+                  >
+                    Top 5 (38.2%)
+                  </button>
+                  <button
+                    type="button"
+                    className={`flip-tab ${cohortMode === "top10" ? "active" : ""}`}
+                    onClick={() => setCohortMode("top10")}
+                  >
+                    Top 10 (54.6%)
+                  </button>
+                  <button
+                    type="button"
+                    className={`flip-tab ${cohortMode === "rest" ? "active" : ""}`}
+                    onClick={() => setCohortMode("rest")}
+                  >
+                    11–50 (45.4%)
+                  </button>
+                </div>
+              </div>
+
+              <div className="hw-narrative-box">
+                {[
+                  { label: "Top 5 (38.2%)", c: analytics.heavyweightCatch.top5 },
+                  { label: "Top 10 (54.6%)", c: analytics.heavyweightCatch.top10 },
+                  { label: "Remaining 11–50 (45.4%)", c: analytics.heavyweightCatch.rest },
+                ]
+                  .filter((item) => Boolean(item.c))
+                  .map(({ label, c }) => {
+                    const fmtOpt = (val) =>
+                      val === null || val === undefined ? "—" : formatDeltaArrow(val, " pts");
+                    const spans = analytics.tileSpans || {};
+                    const spanNote = (actual, minOk, maxOk) =>
+                      actual && (actual < minOk || actual > maxOk) ? ` (~${actual}m)` : "";
+                    return (
+                      <div key={label} className={`hw-narrative-line ${c.moveTone}`}>
+                        <strong>{label}</strong> — Current Net{" "}
+                        <strong className={c.netPoints >= 0 ? "text-pos" : "text-neg"}>
+                          {formatSigned(c.netPoints, " pts")}
+                        </strong>{" "}
+                        {c.prevNetDelta !== null && (
+                          <>
+                            <DeltaBadge
+                              delta={c.prevNetDelta}
+                              suffix=" pts"
+                              showFlat
+                              title="Change vs previous stored snapshot"
+                            />{" "}
+                          </>
+                        )}
+                        ({c.posCount}+/{c.negCount}-),{" "}
+                        <strong
+                          className={
+                            c.moveTone === "bull"
+                              ? "text-pos"
+                              : c.moveTone === "bear"
+                              ? "text-neg"
+                              : ""
+                          }
+                        >
+                          {c.moveDirection}
+                        </strong>{" "}
+                        | 1m Δ{spanNote(spans.m1, 0, 2)}:{" "}
+                        <strong className={c.delta1m >= 0 ? "text-pos" : "text-neg"}>
+                          {analytics.count >= 2 ? formatDeltaArrow(c.delta1m, " pts") : "—"}
+                        </strong>
+                        , 5m Δ{spanNote(spans.m5, 3, 7)}:{" "}
+                        <strong className={c.delta5m >= 0 ? "text-pos" : "text-neg"}>
+                          {analytics.count >= 2 ? formatDeltaArrow(c.delta5m, " pts") : "—"}
+                        </strong>
+                        , 15m Δ{spanNote(spans.m15, 10, 20)}:{" "}
+                        <strong
+                          className={
+                            (c.delta15m ?? 0) >= 0 ? "text-pos" : "text-neg"
+                          }
+                        >
+                          {fmtOpt(c.delta15m)}
+                        </strong>
+                        , 1h Δ{spanNote(spans.m60, 45, 75)}:{" "}
+                        <strong
+                          className={(c.delta1h ?? 0) >= 0 ? "text-pos" : "text-neg"}
+                        >
+                          {fmtOpt(c.delta1h)}
+                        </strong>
+                        .
+                      </div>
+                    );
+                  })}
+              </div>
+
+              <div className="hw-summary-grid">
+                <div className={`hw-stat ${activeCohort.netPoints >= 0 ? "pos" : "neg"}`}>
+                  <span className="kpi-label">
+                    {cohortLabel} Net Points
+                  </span>
+                  <div className="stat-value-row">
+                    <strong className={activeCohort.netPoints >= 0 ? "text-pos" : "text-neg"}>
+                      {formatSigned(activeCohort.netPoints, " pts")}
+                    </strong>
+                    <DeltaBadge
+                      delta={activeCohort.prevNetDelta}
+                      suffix=" pts"
+                      showFlat
+                      title="Change vs previous stored snapshot"
+                    />
+                  </div>
+                  <span className="kpi-sub">
+                    vs Prev {analytics.prevTimeLabel ? `(@${analytics.prevTimeLabel}) ` : ""}
+                    {activeCohort.prevNetDelta !== null
+                      ? formatDeltaArrow(activeCohort.prevNetDelta, "")
+                      : "—"}
+                    {" · "}
+                    1m {formatDeltaArrow(activeCohort.delta1m, "")} ·{" "}
+                    {Math.abs(activeCohort.shareOfNiftyPct).toFixed(0)}% of NIFTY net
+                  </span>
+                </div>
+
+                <div className="hw-stat pos">
+                  <span className="kpi-label">Positive Points</span>
+                  <div className="stat-value-row">
+                    <strong className="text-pos">
+                      {formatSigned(activeCohort.posPoints, " pts")}
+                    </strong>
+                    <DeltaBadge
+                      delta={activeCohort.prevPosDelta}
+                      suffix=" pts"
+                      showFlat
+                      title="Change vs previous stored snapshot"
+                    />
+                  </div>
+                  <span className="kpi-sub">
+                    {activeCohort.posCount}/{activeCohort.stocks.length} heavyweights green
+                  </span>
+                </div>
+
+                <div className="hw-stat neg">
+                  <span className="kpi-label">Negative Points</span>
+                  <div className="stat-value-row">
+                    <strong className="text-neg">
+                      {formatSigned(activeCohort.negPoints, " pts")}
+                    </strong>
+                    <DeltaBadge
+                      delta={activeCohort.prevNegDelta}
+                      suffix=" pts"
+                      showFlat
+                      title="Change vs previous stored snapshot"
+                    />
+                  </div>
+                  <span className="kpi-sub">
+                    {activeCohort.negCount}/{activeCohort.stocks.length} heavyweights red
+                  </span>
+                </div>
+              </div>
+
+              <div className="hw-visuals-grid">
+                <div className="hw-chart-col">
+                  <div className="hw-subhead">
+                    <strong>Cohort Points Graph &amp; Diverging Impact</strong>
+                    <span>Ordered by Weight %</span>
+                  </div>
+
+                  <CohortSparkGraph
+                    series={activeCohort.series}
+                    label={cohortLabel}
+                  />
+
+                  <div className="hw-bars-list">
+                    {activeCohort.stocks.map((st) => {
+                      const isPos = st.contribution >= 0;
+                      const pctW = Math.min(100, (Math.abs(st.contribution) / cohortMaxAbs) * 100);
+                      return (
+                        <div key={st.symbol} className="hw-bar-row">
+                          <div className="hw-bar-lbl">
+                            <strong>{st.symbol}</strong>
+                            <span>{st.weight.toFixed(2)}%</span>
+                          </div>
+                          <div className="hw-diverging-track">
+                            <div className="hw-diverging-zero" />
+                            <div
+                              className={`hw-diverging-fill ${isPos ? "pos" : "neg"}`}
+                              style={{ width: `${pctW / 2}%` }}
+                            />
+                          </div>
+                          <div className="hw-bar-val">
+                            <strong className={isPos ? "text-pos" : "text-neg"}>
+                              {formatSigned(st.contribution, "")}
+                            </strong>
+                            <span
+                              className={
+                                (st.deltaPrev ?? st.delta1m ?? 0) > 0.01
+                                  ? "text-pos"
+                                  : (st.deltaPrev ?? st.delta1m ?? 0) < -0.01
+                                  ? "text-neg"
+                                  : ""
+                              }
+                            >
+                              {st.deltaPrev !== null
+                                ? formatDeltaArrow(st.deltaPrev, "")
+                                : st.delta1m === null
+                                ? "—"
+                                : formatDeltaArrow(st.delta1m, "")}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="hw-heat-col">
+                  <div className="hw-subhead">
+                    <strong>Weighted Heatmap ({cohortLabel})</strong>
+                    <span>Sized by NIFTY Weight %</span>
+                  </div>
+
+                  <div className="hw-heatmap-wrap">
+                    {activeCohort.stocks.map((st) => {
+                      const pal = getCohortHeatStyle(st.changepct, st.contribution);
+                      const basisPct = Math.max(
+                        18,
+                        Math.round((st.weight / activeCohort.totalWeightPct) * 100 * 1.45)
+                      );
+                      return (
+                        <div
+                          key={st.symbol}
+                          className="hw-heat-cell"
+                          style={{
+                            flexBasis: `${basisPct}%`,
+                            flexGrow: Math.round(st.weight * 10),
+                            background: pal.bg,
+                            borderColor: pal.border,
+                            color: pal.text,
+                          }}
+                        >
+                          <div className="hw-heat-top">
+                            <strong>{st.symbol}</strong>
+                            <span style={{ color: pal.sub }}>{st.weight.toFixed(2)}%</span>
+                          </div>
+                          <div className="hw-heat-mid">
+                            <strong>{formatSigned(st.contribution, " pts")}</strong>
+                            <span style={{ color: pal.sub }}>
+                              {formatSigned(st.changepct, "%")}
+                            </span>
+                          </div>
+                          <div className="hw-heat-foot" style={{ color: pal.sub }}>
+                            <span>LTP {st.ltp}</span>
+                            <span>{st.pulse}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="hw-stocks-grid">
+                {activeCohort.stocks.map((st) => {
+                  const isPos = st.contribution >= 0;
+                  const pulseTone = st.pulse.includes("↑")
+                    ? "pos"
+                    : st.pulse.includes("↓")
+                    ? "neg"
+                    : "neutral";
+                  return (
+                    <div
+                      key={st.symbol}
+                      className={`analytics-stock-tile ${isPos ? "pos" : "neg"}`}
+                    >
+                      <div className="atile-top">
+                        <strong className="atile-symbol">
+                          #{st.rank} {st.symbol}
+                        </strong>
+                        <span className={`hw-pulse-chip ${pulseTone}`}>{st.pulse}</span>
+                      </div>
+                      <div className="atile-mid">
+                        <strong className={`atile-pts ${isPos ? "text-pos" : "text-neg"}`}>
+                          {formatSigned(st.contribution, " pts")}
+                        </strong>
+                        <span className="tile-ltp">
+                          {st.weight.toFixed(2)}% · LTP {st.ltp} (
+                          <span className={st.changepct >= 0 ? "text-pos" : "text-neg"}>
+                            {formatSigned(st.changepct, "%")}
+                          </span>
+                          )
+                        </span>
+                      </div>
+                      {st.deltaPrev !== null && st.deltaPrev !== undefined && (
+                        <div className="atile-prev-row">
+                          <span>vs Prev</span>
+                          <DeltaBadge delta={st.deltaPrev} suffix=" pts" showFlat threshold={0.005} />
+                        </div>
+                      )}
+                      <div className="atile-tf-grid">
+                        {[
+                          { label: "1m", val: st.delta1m },
+                          { label: "5m", val: st.delta5m },
+                          { label: "15m", val: st.delta15m },
+                          { label: "1h", val: st.delta1h },
+                          { label: "O", val: st.deltaOpen },
+                        ].map((tf) => (
+                          <div key={tf.label} className="atile-tf-cell">
+                            <span className="atile-tf-lbl">{tf.label}</span>
+                            <strong
+                              className={
+                                tf.val === null
+                                  ? "atile-tf-none"
+                                  : tf.val > 0.005
+                                  ? "text-pos"
+                                  : tf.val < -0.005
+                                  ? "text-neg"
+                                  : "atile-tf-flat"
+                              }
+                            >
+                              {tf.val === null ? "—" : formatDeltaArrow(tf.val, "")}
+                            </strong>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="analytics-kpi-grid">
             <div className="kpi-card">
               <div className="kpi-label">Session Range (High / Low)</div>
@@ -740,20 +1258,20 @@ export default function IntradayAnalytics({
                         !w.available ? "" : isNetPos ? "text-pos" : "text-neg"
                       }`}
                     >
-                      {w.available ? formatSigned(w.netDelta, " pts") : "—"}
+                      {w.available ? formatDeltaArrow(w.netDelta, " pts") : "—"}
                     </div>
 
                     <div className="tf-rows">
                       <div className="tf-row">
                         <span>+Contrib Δ</span>
                         <strong className={isPosUp ? "text-pos" : "text-neg"}>
-                          {w.available ? formatSigned(w.posDelta, "") : "—"}
+                          {w.available ? formatDeltaArrow(w.posDelta, "") : "—"}
                         </strong>
                       </div>
                       <div className="tf-row">
                         <span>−Contrib Δ</span>
                         <strong className={isNegDrag ? "text-neg" : "text-pos"}>
-                          {w.available ? formatSigned(w.negDelta, "") : "—"}
+                          {w.available ? formatDeltaArrow(w.negDelta, "") : "—"}
                         </strong>
                       </div>
                       <div className="tf-row">
@@ -1146,24 +1664,140 @@ export default function IntradayAnalytics({
           <div className="analytics-bottom-grid">
             <div className="subpanel">
               <div className="subpanel-head">
-                <strong>Moment Catches (Live Signals)</strong>
-                <span>{analytics.signals.length} active</span>
-              </div>
-              {analytics.signals.length === 0 ? (
-                <div className="subpanel-empty">
-                  {analytics.count < 3
-                    ? "Signals activate after 3+ intraday snapshots."
-                    : "No breakout, spike, squeeze, or divergence trigger at this minute."}
-                </div>
-              ) : (
-                <div className="signals-list">
-                  {analytics.signals.map((sig) => (
-                    <div key={sig.id} className={`signal-item ${sig.severity}`}>
-                      <div className="signal-title">{sig.title}</div>
-                      <div className="signal-detail">{sig.detail}</div>
-                    </div>
+                <strong>Moment Catches &amp; Radar</strong>
+                <div className="flip-tabs">
+                  {[
+                    { key: "live", label: `Live (${analytics.signals.length})` },
+                    {
+                      key: "timeline",
+                      label: `Timeline (${analytics.momentView?.timeline?.length || 0})`,
+                    },
+                    { key: "spikes", label: "Top Spikes" },
+                  ].map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      className={`flip-tab ${momentTab === tab.key ? "active" : ""}`}
+                      onClick={() => setMomentTab(tab.key)}
+                    >
+                      {tab.label}
+                    </button>
                   ))}
                 </div>
+              </div>
+
+              {analytics.momentView && (
+                <div className="moment-radar-box">
+                  <div className="moment-radar-top">
+                    <span className={`orb-chip ${analytics.momentView.tone}`}>
+                      {analytics.momentView.label} ({analytics.momentView.score > 0 ? "+" : ""}
+                      {analytics.momentView.score})
+                    </span>
+                    <span className={`orb-chip ${analytics.momentView.proximityTone}`}>
+                      {analytics.momentView.proximityAlert}
+                    </span>
+                  </div>
+
+                  <div className="moment-meter-track">
+                    <div className="moment-meter-zero" />
+                    <div
+                      className={`moment-meter-fill ${
+                        analytics.momentView.score >= 0 ? "pos" : "neg"
+                      }`}
+                      style={{
+                        width: `${Math.min(50, Math.abs(analytics.momentView.score) / 2)}%`,
+                      }}
+                    />
+                  </div>
+
+                  <div className="moment-proximity-strip">
+                    <span>
+                      To HOD: <strong>{analytics.momentView.distToHod.toFixed(2)} pts</strong>
+                    </span>
+                    <span>
+                      To LOD: <strong>{analytics.momentView.distToLod.toFixed(2)} pts</strong>
+                    </span>
+                    <span>
+                      Latest: <strong>@{analytics.latest.timeLabel} IST</strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {momentTab === "live" && (
+                <>
+                  {analytics.signals.length === 0 ? (
+                    <div className="subpanel-empty">
+                      {analytics.count < 3
+                        ? "Live moment signals activate after 3+ intraday snapshots."
+                        : "No extreme trigger on this exact minute — check Timeline or Top Spikes for today's key moments."}
+                    </div>
+                  ) : (
+                    <div className="signals-list">
+                      {analytics.signals.map((sig) => (
+                        <div key={sig.id} className={`signal-item ${sig.severity}`}>
+                          <div className="signal-title">{sig.title}</div>
+                          <div className="signal-detail">{sig.detail}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {momentTab === "timeline" && (
+                <>
+                  {!analytics.momentView?.timeline?.length ? (
+                    <div className="subpanel-empty">
+                      No HOD/LOD breaks, zero-crosses, or vol spikes logged yet today.
+                    </div>
+                  ) : (
+                    <div className="signals-list moment-scroll">
+                      {analytics.momentView.timeline.map((ev) => (
+                        <div key={ev.id} className={`signal-item ${ev.severity}`}>
+                          <div className="moment-ev-head">
+                            <span className="signal-title">{ev.title}</span>
+                            <span className="moment-ev-time">
+                              @{ev.timeLabel} IST{" "}
+                              {ev.ageMin === 0 ? "(Now)" : `(${ev.ageMin}m ago)`}
+                            </span>
+                          </div>
+                          <div className="signal-detail">{ev.detail}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {momentTab === "spikes" && (
+                <>
+                  {!analytics.momentView?.topSpikes?.length ? (
+                    <div className="subpanel-empty">
+                      Waiting for 2+ snapshots to rank biggest intraday bursts.
+                    </div>
+                  ) : (
+                    <div className="movers-list moment-scroll">
+                      {analytics.momentView.topSpikes.map((sp, idx) => {
+                        const isUp = sp.stepDelta >= 0;
+                        return (
+                          <div key={sp.id} className="mover-row">
+                            <div className="mover-left">
+                              <span className="rank-badge">#{idx + 1}</span>
+                              <strong>@{sp.timeLabel} IST</strong>
+                              <span className="tile-ltp">
+                                Net {formatSigned(sp.netAfter, "")} · {sp.breadth}
+                              </span>
+                            </div>
+                            <strong className={isUp ? "text-pos" : "text-neg"}>
+                              {formatSigned(sp.stepDelta, " pts")}
+                            </strong>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
