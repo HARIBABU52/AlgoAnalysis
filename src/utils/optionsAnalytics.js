@@ -1,4 +1,4 @@
-import { NIFTY50_WEIGHTS, WEIGHT_MAP } from "./niftyWeights.js";
+import { getStockSector, NIFTY50_WEIGHTS, WEIGHT_MAP } from "./niftyWeights.js";
 export { NIFTY50_WEIGHTS };
 
 /**
@@ -193,67 +193,8 @@ function buildCohortCatch(cohortDefs, rowsWithStocks, tileMap, latestNet, rankOf
   };
 }
 
-const SECTOR_MAP = {
-  HDFCBANK: "Banks & Fin",
-  ICICIBANK: "Banks & Fin",
-  SBIN: "Banks & Fin",
-  KOTAKBANK: "Banks & Fin",
-  AXISBANK: "Banks & Fin",
-  INDUSINDBK: "Banks & Fin",
-  BAJFINANCE: "Banks & Fin",
-  BAJAJFINSV: "Banks & Fin",
-  JIOFIN: "Banks & Fin",
-  SHRIRAMFIN: "Banks & Fin",
-  SBILIFE: "Banks & Fin",
-  HDFCLIFE: "Banks & Fin",
-  BSE: "Banks & Fin",
-  TCS: "IT",
-  INFY: "IT",
-  HCLTECH: "IT",
-  WIPRO: "IT",
-  TECHM: "IT",
-  LTIM: "IT",
-  RELIANCE: "Energy & Metals",
-  ONGC: "Energy & Metals",
-  NTPC: "Energy & Metals",
-  POWERGRID: "Energy & Metals",
-  COALINDIA: "Energy & Metals",
-  BPCL: "Energy & Metals",
-  TATASTEEL: "Energy & Metals",
-  JSWSTEEL: "Energy & Metals",
-  HINDALCO: "Energy & Metals",
-  ADANIENT: "Energy & Metals",
-  ADANIPORTS: "Energy & Metals",
-  MARUTI: "Auto & Mfg",
-  "M&M": "Auto & Mfg",
-  TATAMOTORS: "Auto & Mfg",
-  TMPV: "Auto & Mfg",
-  "BAJAJ-AUTO": "Auto & Mfg",
-  EICHERMOT: "Auto & Mfg",
-  HEROMOTOCO: "Auto & Mfg",
-  LT: "Auto & Mfg",
-  ULTRACEMCO: "Auto & Mfg",
-  GRASIM: "Auto & Mfg",
-  BEL: "Auto & Mfg",
-  TRENT: "Auto & Mfg",
-  ITC: "Consumer & Pharma",
-  HINDUNILVR: "Consumer & Pharma",
-  NESTLEIND: "Consumer & Pharma",
-  TATACONSUM: "Consumer & Pharma",
-  TITAN: "Consumer & Pharma",
-  ASIANPAINT: "Consumer & Pharma",
-  SUNPHARMA: "Consumer & Pharma",
-  CIPLA: "Consumer & Pharma",
-  DRREDDY: "Consumer & Pharma",
-  APOLLOHOSP: "Consumer & Pharma",
-  BHARTIARTL: "Consumer & Pharma",
-  ETERNAL: "Consumer & Pharma",
-  INDIGO: "Auto & Mfg",
-  MAXHEALTH: "Consumer & Pharma",
-};
-
 function getSectorName(symbol) {
-  return SECTOR_MAP[(symbol || "").toUpperCase()] || "Other";
+  return getStockSector(symbol);
 }
 
 function detectSignFlipsDetailed(rowsSlice, streakMap) {
@@ -748,37 +689,6 @@ export function computeIntradayAnalytics(rawRows) {
     .sort((a, b) => a.streak - b.streak || a.windowDelta - b.windowDelta)
     .slice(0, 6);
 
-  // Sector Cluster Balance
-  const sectorStats = new Map();
-  for (const [symbol, cur] of latestStocks.entries()) {
-    const sector = getSectorName(symbol);
-    const old = prevStocks.get(symbol);
-    const d5 = old ? cur.contribution - old.contribution : 0;
-    if (!sectorStats.has(sector)) {
-      sectorStats.set(sector, {
-        sector,
-        netPts: 0,
-        delta5m: 0,
-        posCount: 0,
-        negCount: 0,
-        topSymbol: symbol,
-        topAbs: Math.abs(cur.contribution),
-      });
-    }
-    const entry = sectorStats.get(sector);
-    entry.netPts += cur.contribution;
-    entry.delta5m += d5;
-    if (cur.contribution > 0) entry.posCount += 1;
-    else if (cur.contribution < 0) entry.negCount += 1;
-    if (Math.abs(cur.contribution) > entry.topAbs) {
-      entry.topAbs = Math.abs(cur.contribution);
-      entry.topSymbol = symbol;
-    }
-  }
-  const sectorClusters = [...sectorStats.values()].sort(
-    (a, b) => Math.abs(b.netPts) - Math.abs(a.netPts)
-  );
-
   // Options Trader Regime & Bias classification
   let regime = "Collecting Data";
   let bias = "Neutral";
@@ -1180,6 +1090,107 @@ export function computeIntradayAnalytics(rawRows) {
     .sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution));
 
   const tileMap = new Map(allStockTiles.map((t) => [t.symbol, t]));
+
+  // NSE 20-Sector Multi-Timeframe Momentum & Rotation Tracker
+  const sectorStats = new Map();
+  const sumOpt = (acc, val) => (val === null || val === undefined ? acc : (acc ?? 0) + val);
+  for (const tile of allStockTiles) {
+    const sec = tile.sector || "Other";
+    if (!sectorStats.has(sec)) {
+      sectorStats.set(sec, {
+        sector: sec,
+        stockCount: 0,
+        weightPct: 0,
+        pctSum: 0,
+        netPts: 0,
+        posCount: 0,
+        negCount: 0,
+        deltaPrev: null,
+        delta1m: null,
+        delta5m: null,
+        delta15m: null,
+        delta1h: null,
+        deltaOpen: null,
+        topSymbol: tile.symbol,
+        topAbs: Math.abs(tile.contribution),
+        stocks: [],
+      });
+    }
+    const e = sectorStats.get(sec);
+    e.stockCount += 1;
+    e.weightPct += tile.weight || 0;
+    e.pctSum += tile.changepct;
+    e.netPts += tile.contribution;
+    if (tile.contribution > 0) e.posCount += 1;
+    else if (tile.contribution < 0) e.negCount += 1;
+    e.deltaPrev = sumOpt(e.deltaPrev, tile.deltaPrev);
+    e.delta1m = sumOpt(e.delta1m, tile.delta1m);
+    e.delta5m = sumOpt(e.delta5m, tile.delta5m);
+    e.delta15m = sumOpt(e.delta15m, tile.delta15m);
+    e.delta1h = sumOpt(e.delta1h, tile.delta1h);
+    e.deltaOpen = sumOpt(e.deltaOpen, tile.deltaOpen);
+    e.stocks.push(tile.symbol);
+    if (Math.abs(tile.contribution) > e.topAbs) {
+      e.topAbs = Math.abs(tile.contribution);
+      e.topSymbol = tile.symbol;
+    }
+  }
+
+  const sectorClusters = [...sectorStats.values()]
+    .map((e) => {
+      const avgPct = e.stockCount > 0 ? e.pctSum / e.stockCount : 0;
+      const dShort = e.delta1m ?? e.deltaPrev ?? 0;
+      const d5 = e.delta5m ?? 0;
+      const d15 = e.delta15m ?? 0;
+      let momentumLabel = "Flat ↔";
+      let momentumTone = "neutral";
+      if (dShort > 0.05 && d15 < -0.15) {
+        momentumLabel = "Reversing ↑";
+        momentumTone = "bull";
+      } else if (dShort < -0.05 && d15 > 0.15) {
+        momentumLabel = "Reversing ↓";
+        momentumTone = "bear";
+      } else if (dShort > 0.08 && d5 > 0.08) {
+        momentumLabel = "Surging ↑";
+        momentumTone = "bull";
+      } else if (dShort < -0.08 && d5 < -0.08) {
+        momentumLabel = "Dumping ↓";
+        momentumTone = "bear";
+      } else if (d5 > 0.05 || dShort > 0.03) {
+        momentumLabel = "Pushing ↑";
+        momentumTone = "bull";
+      } else if (d5 < -0.05 || dShort < -0.03) {
+        momentumLabel = "Sliding ↓";
+        momentumTone = "bear";
+      }
+      return {
+        ...e,
+        avgPct,
+        momentumLabel,
+        momentumTone,
+      };
+    })
+    .sort((a, b) => Math.abs(b.netPts) - Math.abs(a.netPts));
+
+  const byFastShort = [...sectorClusters].sort(
+    (a, b) => ((b.delta1m ?? b.deltaPrev ?? 0) - (a.delta1m ?? a.deltaPrev ?? 0))
+  );
+  const byAvgPct = [...sectorClusters].sort((a, b) => b.avgPct - a.avgPct);
+  const fastestUp = byFastShort[0] && (byFastShort[0].delta1m ?? byFastShort[0].deltaPrev ?? 0) > 0.02
+    ? byFastShort[0]
+    : null;
+  const lastFast = byFastShort[byFastShort.length - 1];
+  const fastestDown = lastFast && (lastFast.delta1m ?? lastFast.deltaPrev ?? 0) < -0.02
+    ? lastFast
+    : null;
+  const sectorMoments = {
+    fastestUp,
+    fastestDown,
+    leaderAvgPct: byAvgPct[0] || null,
+    laggardAvgPct: byAvgPct[byAvgPct.length - 1] || null,
+    reversals: sectorClusters.filter((s) => s.momentumLabel.includes("Reversing")),
+  };
+
   const heavyweightCatch = {
     top5: buildCohortCatch(NIFTY50_WEIGHTS.slice(0, 5), rowsWithStocks, tileMap, latest.net, 0),
     top10: buildCohortCatch(NIFTY50_WEIGHTS.slice(0, 10), rowsWithStocks, tileMap, latest.net, 0),
@@ -1442,6 +1453,7 @@ export function computeIntradayAnalytics(rawRows) {
       bearish: sustainedBearish,
     },
     sectorClusters,
+    sectorMoments,
     stayPredictor: {
       score: stayScore,
       verdict: stayVerdict,

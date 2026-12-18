@@ -1,5 +1,21 @@
 "use client";
 
+import { getOptionChainUrl } from "../utils/niftyWeights.js";
+
+export function StockOptionLink({ symbol, className = "", children }) {
+  return (
+    <a
+      href={getOptionChainUrl(symbol)}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={className ? `${className} oc-link` : "oc-link"}
+      title={`Open ${symbol} Option Chain on Quantsapp`}
+    >
+      {children || symbol}
+    </a>
+  );
+}
+
 export function formatSigned(value, suffix = "") {
   const num = Number(value) || 0;
   const sign = num > 0 ? "+" : "";
@@ -66,7 +82,7 @@ export function TilesView({ items, maxAbs, prevMap }) {
             style={{ background: getTileBackground(pct) }}
           >
             <div className="tile-top">
-              <span className="tile-symbol">{item.symbol}</span>
+              <StockOptionLink symbol={item.symbol} className="tile-symbol" />
               <span className="tile-ltp">{item.ltp}</span>
             </div>
             <div className="tile-mid">
@@ -117,7 +133,9 @@ export function BarsView({ items, maxAbs, barDir = "right", prevMap }) {
             <div className="bar-row-head">
               <div className="bar-row-left">
                 <span className="rank-badge">#{idx + 1}</span>
-                <strong>{item.symbol}</strong>
+                <strong>
+                  <StockOptionLink symbol={item.symbol} />
+                </strong>
                 <span className="tile-ltp">LTP {item.ltp}</span>
               </div>
               <div className="bar-row-right">
@@ -157,7 +175,7 @@ export function PillsView({ items, prevMap }) {
 
         return (
           <div key={item.symbol} className={`stock-pill ${isPos ? "pos" : "neg"}`}>
-            <span>{item.symbol}</span>
+            <StockOptionLink symbol={item.symbol} />
             <span>{formatSigned(contrib, "")}</span>
             <DeltaBadge delta={delta} title="Change vs previous stored data" />
             <span>({formatSigned(pct, "%")})</span>
@@ -195,7 +213,9 @@ export function TableView({ items, maxAbs, prevMap }) {
             return (
               <tr key={item.symbol}>
                 <td>
-                  <strong>{item.symbol}</strong>
+                  <strong>
+                    <StockOptionLink symbol={item.symbol} />
+                  </strong>
                 </td>
                 <td>{item.ltp}</td>
                 <td className={pct >= 0 ? "text-pos" : "text-neg"}>

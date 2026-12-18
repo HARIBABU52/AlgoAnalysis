@@ -2547,3 +2547,129 @@ a.btn {
   font-weight: 700;
   color: #64748b;
 }
+
+.oc-link {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px dotted rgba(15, 23, 42, 0.35);
+}
+
+.oc-link:hover {
+  color: #1d4ed8;
+  border-bottom-color: #1d4ed8;
+}
+
+.home-sectors-panel {
+  margin-bottom: 12px;
+}
+
+.home-sectors-head {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.home-sector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 6px;
+  padding: 8px 10px 10px;
+}
+
+@media (max-width: 640px) {
+  .home-sector-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+    padding: 8px;
+  }
+}
+
+.home-sector-chip {
+  text-align: left;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: #ffffff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.home-sector-chip.pos {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.home-sector-chip.neg {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.home-sector-chip.selected {
+  outline: 2px solid #1d4ed8;
+  outline-offset: -1px;
+}
+
+.hsec-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+
+.hsec-name {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hsec-cnt {
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.hsec-mid {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 0.76rem;
+}
+
+.hsec-mid span {
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.hsec-delta {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.sector-grid-20 {
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+}
+
+.sector-card-rich {
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sector-card-rich.selected {
+  outline: 2px solid #1d4ed8;
+  outline-offset: -1px;
+}
+
+.sector-mid {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 0.88rem;
+}

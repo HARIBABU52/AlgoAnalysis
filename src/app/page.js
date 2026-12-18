@@ -11,7 +11,11 @@ import {
   TilesView,
   formatSigned,
 } from "../components/StockViews";
-import { computeLiveCohortSummary } from "../utils/niftyWeights";
+import {
+  computeLiveCohortSummary,
+  computeLiveSectorSummary,
+  getStockSector,
+} from "../utils/niftyWeights";
 
 function summarizeContribData(d) {
   const list = Array.isArray(d?.indexContributionList) ? d.indexContributionList : [];
@@ -117,6 +121,9 @@ export default function HomePage() {
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState("contribution");
+  const [sectorFilter, setSectorFilter] = useState("ALL");
+  const [showSectors, setShowSectors] = useState(true);
+  const [sectorSort, setSectorSort] = useState("avgPct");
   const [viewMode, setViewMode] = useState("split");
   const [design, setDesign] = useState("bars");
   const [showMobileControls, setShowMobileControls] = useState(false);
@@ -471,6 +478,41 @@ export default function HomePage() {
     return new Map(computeLiveCohortSummary(prevSummary.list).map((c) => [c.key, c]));
   }, [prevSummary]);
 
+  const rawLiveSectors = useMemo(
+    () => computeLiveSectorSummary(allList, prevSummary?.list || null),
+    [allList, prevSummary]
+  );
+
+  const sortedLiveSectors = useMemo(() => {
+    const arr = [...rawLiveSectors];
+    if (sectorSort === "fast") {
+      arr.sort(
+        (a, b) =>
+          Math.abs(b.deltaPts ?? b.netPts) - Math.abs(a.deltaPts ?? a.netPts) ||
+          Math.abs(b.avgPct) - Math.abs(a.avgPct)
+      );
+    } else if (sectorSort === "pts") {
+      arr.sort((a, b) => Math.abs(b.netPts) - Math.abs(a.netPts));
+    } else {
+      arr.sort((a, b) => b.avgPct - a.avgPct);
+    }
+    return arr;
+  }, [rawLiveSectors, sectorSort]);
+
+  const sectorHighlights = useMemo(() => {
+    if (rawLiveSectors.length === 0) return null;
+    const byAvg = [...rawLiveSectors].sort((a, b) => b.avgPct - a.avgPct);
+    const withDelta = rawLiveSectors.filter((s) => s.deltaPts !== null);
+    const byFastUp = [...withDelta].sort((a, b) => (b.deltaPts ?? 0) - (a.deltaPts ?? 0));
+    const byFastDn = [...withDelta].sort((a, b) => (a.deltaPts ?? 0) - (b.deltaPts ?? 0));
+    return {
+      leader: byAvg[0],
+      laggard: byAvg[byAvg.length - 1],
+      fastUp: byFastUp[0] && byFastUp[0].deltaPts > 0.005 ? byFastUp[0] : null,
+      fastDn: byFastDn[0] && byFastDn[0].deltaPts < -0.005 ? byFastDn[0] : null,
+    };
+  }, [rawLiveSectors]);
+
   const giftDelta = useMemo(() => {
     if (!giftNifty || !prevGiftNifty) return null;
     return Number(giftNifty.lastprice) - Number(prevGiftNifty.lastprice);
@@ -484,9 +526,11 @@ export default function HomePage() {
   const sortAndFilter = useCallback(
     (list, descending = true) => {
       const query = search.trim().toUpperCase();
-      const filtered = query
-        ? list.filter((item) => (item.symbol || "").toUpperCase().includes(query))
-        : [...list];
+      const filtered = list.filter((item) => {
+        if (query && !(item.symbol || "").toUpperCase().includes(query)) return false;
+        if (sectorFilter !== "ALL" && getStockSector(item.symbol) !== sectorFilter) return false;
+        return true;
+      });
 
       filtered.sort((a, b) => {
         if (sortBy === "pct") {
@@ -502,7 +546,7 @@ export default function HomePage() {
 
       return filtered;
     },
-    [search, sortBy]
+    [search, sortBy, sectorFilter]
   );
 
   const positiveItems = useMemo(
@@ -779,6 +823,129 @@ export default function HomePage() {
             </section>
           )}
 
+          {rawLiveSectors.length > 0 && (
+            <section className="panel home-sectors-panel" aria-label="NSE Industry Sector Split">
+              <div className="panel-head neutral home-sectors-head">
+                <div className="analytics-title-group">
+                  <span>NSE Sector Rotation ({rawLiveSectors.length})</span>
+                  {sectorHighlights?.leader && (
+                    <span className="analytics-meta-chip">
+                      Top:{" "}
+                      <strong className="text-pos">
+                        {sectorHighlights.leader.sector} (
+                        {formatSigned(sectorHighlights.leader.avgPct, "%")})
+                      </strong>
+                    </span>
+                  )}
+                  {sectorHighlights?.laggard && (
+                    <span className="analytics-meta-chip">
+                      Weak:{" "}
+                      <strong className="text-neg">
+                        {sectorHighlights.laggard.sector} (
+                        {formatSigned(sectorHighlights.laggard.avgPct, "%")})
+                      </strong>
+                    </span>
+                  )}
+                  {sectorHighlights?.fastUp && (
+                    <span className="analytics-meta-chip">
+                      Fast ↑:{" "}
+                      <strong className="text-pos">
+                        {sectorHighlights.fastUp.sector}{" "}
+                        {formatSigned(sectorHighlights.fastUp.deltaPts, "")}
+                      </strong>
+                    </span>
+                  )}
+                  {sectorHighlights?.fastDn && (
+                    <span className="analytics-meta-chip">
+                      Fast ↓:{" "}
+                      <strong className="text-neg">
+                        {sectorHighlights.fastDn.sector}{" "}
+                        {formatSigned(sectorHighlights.fastDn.deltaPts, "")}
+                      </strong>
+                    </span>
+                  )}
+                </div>
+
+                <div className="analytics-head-actions">
+                  {sectorFilter !== "ALL" && (
+                    <button
+                      type="button"
+                      className="btn btn-sm active"
+                      onClick={() => setSectorFilter("ALL")}
+                    >
+                      Clear: {sectorFilter} ×
+                    </button>
+                  )}
+                  <div className="flip-tabs">
+                    {[
+                      { key: "avgPct", label: "Avg %" },
+                      { key: "fast", label: "Fastest Δ" },
+                      { key: "pts", label: "Net Pts" },
+                    ].map((s) => (
+                      <button
+                        key={s.key}
+                        type="button"
+                        className={`flip-tab ${sectorSort === s.key ? "active" : ""}`}
+                        onClick={() => setSectorSort(s.key)}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setShowSectors((v) => !v)}
+                  >
+                    {showSectors ? "Hide" : "Show"}
+                  </button>
+                </div>
+              </div>
+
+              {showSectors && (
+                <div className="home-sector-grid">
+                  {sortedLiveSectors.map((sec) => {
+                    const isPos = sec.avgPct >= 0;
+                    const isSelected = sectorFilter === sec.sector;
+                    return (
+                      <button
+                        key={sec.sector}
+                        type="button"
+                        className={`home-sector-chip ${isPos ? "pos" : "neg"} ${
+                          isSelected ? "selected" : ""
+                        }`}
+                        onClick={() =>
+                          setSectorFilter((cur) => (cur === sec.sector ? "ALL" : sec.sector))
+                        }
+                        title={`${sec.sector} (${sec.stockCount} stocks, ${sec.weightPct.toFixed(
+                          1
+                        )}% wt) · Top: ${sec.topSymbol} · Click to filter`}
+                      >
+                        <div className="hsec-top">
+                          <span className="hsec-name">{sec.sector}</span>
+                          <span className="hsec-cnt">{sec.stockCount}</span>
+                        </div>
+                        <div className="hsec-mid">
+                          <strong className={isPos ? "text-pos" : "text-neg"}>
+                            {formatSigned(sec.avgPct, "%")}
+                          </strong>
+                          <span className={sec.netPts >= 0 ? "text-pos" : "text-neg"}>
+                            {formatSigned(sec.netPts, "p")}
+                          </span>
+                        </div>
+                        {sec.deltaPts !== null && (
+                          <div className="hsec-delta">
+                            <DeltaBadge delta={sec.deltaPts} suffix="p" threshold={0.005} />
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
           <button
             type="button"
             className="mobile-controls-toggle"
@@ -796,6 +963,21 @@ export default function HomePage() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
+              <select
+                className="select"
+                value={sectorFilter}
+                onChange={(e) => setSectorFilter(e.target.value)}
+              >
+                <option value="ALL">All 20 Sectors</option>
+                {rawLiveSectors
+                  .map((s) => s.sector)
+                  .sort()
+                  .map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}
+                    </option>
+                  ))}
+              </select>
               <select
                 className="select"
                 value={sortBy}

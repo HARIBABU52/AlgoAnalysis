@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { computeIntradayAnalytics } from "../utils/optionsAnalytics";
-import { DeltaBadge, formatDeltaArrow, formatSigned } from "./StockViews";
+import { DeltaBadge, StockOptionLink, formatDeltaArrow, formatSigned } from "./StockViews";
 
 function IntradayChart({ points, chartMode, onChangeMode, lookbackMin, onChangeLookback }) {
   const [hoverIdx, setHoverIdx] = useState(null);
@@ -469,11 +469,37 @@ export default function IntradayAnalytics({
   const [lookbackMin, setLookbackMin] = useState(0);
   const [moverWindow, setMoverWindow] = useState("5m");
   const [tileSearch, setTileSearch] = useState("");
+  const [tileSector, setTileSector] = useState("ALL");
   const [tileFilter, setTileFilter] = useState("all");
   const [tileSort, setTileSort] = useState("current");
+  const [sectorSort, setSectorSort] = useState("fast");
   const [cohortMode, setCohortMode] = useState("top5");
   const [momentTab, setMomentTab] = useState("live");
   const analytics = useMemo(() => computeIntradayAnalytics(rows), [rows]);
+
+  const sortedSectors = useMemo(() => {
+    const list = Array.isArray(analytics.sectorClusters) ? [...analytics.sectorClusters] : [];
+    if (sectorSort === "avgPct") {
+      list.sort((a, b) => b.avgPct - a.avgPct);
+    } else if (sectorSort === "pts") {
+      list.sort((a, b) => Math.abs(b.netPts) - Math.abs(a.netPts));
+    } else {
+      list.sort(
+        (a, b) =>
+          Math.abs(b.delta1m ?? b.deltaPrev ?? b.delta5m ?? b.netPts) -
+          Math.abs(a.delta1m ?? a.deltaPrev ?? a.delta5m ?? a.netPts)
+      );
+    }
+    return list;
+  }, [analytics.sectorClusters, sectorSort]);
+
+  const sectorFilterOptions = useMemo(
+    () =>
+      Array.isArray(analytics.sectorClusters)
+        ? [...analytics.sectorClusters].map((s) => s.sector).sort()
+        : [],
+    [analytics.sectorClusters]
+  );
 
   const cohortLabel =
     cohortMode === "top5" ? "Top 5" : cohortMode === "top10" ? "Top 10" : "11–50";
@@ -495,6 +521,7 @@ export default function IntradayAnalytics({
     const q = tileSearch.trim().toUpperCase();
     const filtered = list.filter((s) => {
       if (q && !s.symbol.toUpperCase().includes(q)) return false;
+      if (tileSector !== "ALL" && s.sector !== tileSector) return false;
       if (tileFilter === "pos") return s.contribution > 0;
       if (tileFilter === "neg") return s.contribution < 0;
       return true;
@@ -509,7 +536,7 @@ export default function IntradayAnalytics({
       return Math.abs(b.contribution) - Math.abs(a.contribution);
     });
     return filtered;
-  }, [analytics.allStockTiles, tileSearch, tileFilter, tileSort]);
+  }, [analytics.allStockTiles, tileSearch, tileSector, tileFilter, tileSort]);
 
   const posStockTiles = useMemo(
     () => filteredStockTiles.filter((s) => s.contribution >= 0),
@@ -538,9 +565,9 @@ export default function IntradayAnalytics({
         className={`analytics-stock-tile ${isPos ? "pos" : "neg"}`}
       >
         <div className="atile-top">
-          <strong className="atile-symbol">{st.symbol}</strong>
+          <StockOptionLink symbol={st.symbol} className="atile-symbol" />
           <span className="tile-ltp">
-            {st.weight ? `${st.weight.toFixed(2)}% · ` : ""}
+            {st.sector} · {st.weight ? `${st.weight.toFixed(2)}% · ` : ""}
             {st.ltp}
           </span>
         </div>
@@ -871,7 +898,9 @@ export default function IntradayAnalytics({
                       return (
                         <div key={st.symbol} className="hw-bar-row">
                           <div className="hw-bar-lbl">
-                            <strong>{st.symbol}</strong>
+                            <strong>
+                              <StockOptionLink symbol={st.symbol} />
+                            </strong>
                             <span>{st.weight.toFixed(2)}%</span>
                           </div>
                           <div className="hw-diverging-track">
@@ -968,7 +997,7 @@ export default function IntradayAnalytics({
                     >
                       <div className="atile-top">
                         <strong className="atile-symbol">
-                          #{st.rank} {st.symbol}
+                          #{st.rank} <StockOptionLink symbol={st.symbol} />
                         </strong>
                         <span className={`hw-pulse-chip ${pulseTone}`}>{st.pulse}</span>
                       </div>
@@ -1632,27 +1661,187 @@ export default function IntradayAnalytics({
           </div>
 
           <div className="subpanel">
-            <div className="subpanel-head">
-              <strong>NIFTY Sector Cluster Balance</strong>
-              <span>Banks vs IT vs Energy</span>
+            <div className="subpanel-head analytics-tiles-head">
+              <div className="analytics-title-group">
+                <strong>NSE 20 Sector Moments &amp; Rotation ({sortedSectors.length})</strong>
+                {analytics.sectorMoments?.fastestUp && (
+                  <span className="analytics-meta-chip">
+                    Fast ↑:{" "}
+                    <strong className="text-pos">
+                      {analytics.sectorMoments.fastestUp.sector} (
+                      {formatDeltaArrow(
+                        analytics.sectorMoments.fastestUp.delta1m ??
+                          analytics.sectorMoments.fastestUp.deltaPrev,
+                        "p"
+                      )}
+                      )
+                    </strong>
+                  </span>
+                )}
+                {analytics.sectorMoments?.fastestDown && (
+                  <span className="analytics-meta-chip">
+                    Fast ↓:{" "}
+                    <strong className="text-neg">
+                      {analytics.sectorMoments.fastestDown.sector} (
+                      {formatDeltaArrow(
+                        analytics.sectorMoments.fastestDown.delta1m ??
+                          analytics.sectorMoments.fastestDown.deltaPrev,
+                        "p"
+                      )}
+                      )
+                    </strong>
+                  </span>
+                )}
+                {analytics.sectorMoments?.reversals?.length > 0 && (
+                  <span className="analytics-meta-chip">
+                    Reversing:{" "}
+                    <strong>
+                      {analytics.sectorMoments.reversals.map((r) => r.sector).join(", ")}
+                    </strong>
+                  </span>
+                )}
+              </div>
+
+              <div className="analytics-head-actions">
+                {tileSector !== "ALL" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm active"
+                    onClick={() => setTileSector("ALL")}
+                  >
+                    Filter: {tileSector} ×
+                  </button>
+                )}
+                <div className="flip-tabs">
+                  {[
+                    { key: "fast", label: "Fastest Δ" },
+                    { key: "avgPct", label: "Avg %" },
+                    { key: "pts", label: "Net Pts" },
+                  ].map((s) => (
+                    <button
+                      key={s.key}
+                      type="button"
+                      className={`flip-tab ${sectorSort === s.key ? "active" : ""}`}
+                      onClick={() => setSectorSort(s.key)}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-            <div className="sector-grid">
-              {analytics.sectorClusters.map((sec) => {
-                const isPos = sec.netPts >= 0;
+
+            {analytics.sectorMoments && (
+              <div className="hw-narrative-box">
+                {analytics.sectorMoments.leaderAvgPct && (
+                  <div className="hw-narrative-line bull">
+                    <strong>Leading Sector (Avg %):</strong>{" "}
+                    <strong>{analytics.sectorMoments.leaderAvgPct.sector}</strong> at{" "}
+                    <strong className="text-pos">
+                      {formatSigned(analytics.sectorMoments.leaderAvgPct.avgPct, "%")}
+                    </strong>{" "}
+                    ({analytics.sectorMoments.leaderAvgPct.stockCount} stocks, Net{" "}
+                    {formatSigned(analytics.sectorMoments.leaderAvgPct.netPts, " pts")}, 5m Δ{" "}
+                    {analytics.sectorMoments.leaderAvgPct.delta5m !== null
+                      ? formatDeltaArrow(analytics.sectorMoments.leaderAvgPct.delta5m, " pts")
+                      : "—"}
+                    ).
+                  </div>
+                )}
+                {analytics.sectorMoments.laggardAvgPct && (
+                  <div className="hw-narrative-line bear">
+                    <strong>Lagging Sector (Avg %):</strong>{" "}
+                    <strong>{analytics.sectorMoments.laggardAvgPct.sector}</strong> at{" "}
+                    <strong className="text-neg">
+                      {formatSigned(analytics.sectorMoments.laggardAvgPct.avgPct, "%")}
+                    </strong>{" "}
+                    ({analytics.sectorMoments.laggardAvgPct.stockCount} stocks, Net{" "}
+                    {formatSigned(analytics.sectorMoments.laggardAvgPct.netPts, " pts")}, 5m Δ{" "}
+                    {analytics.sectorMoments.laggardAvgPct.delta5m !== null
+                      ? formatDeltaArrow(analytics.sectorMoments.laggardAvgPct.delta5m, " pts")
+                      : "—"}
+                    ).
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="sector-grid sector-grid-20">
+              {sortedSectors.map((sec) => {
+                const isPos = sec.avgPct >= 0;
+                const isSelected = tileSector === sec.sector;
                 return (
-                  <div key={sec.sector} className={`sector-card ${isPos ? "pos" : "neg"}`}>
+                  <div
+                    key={sec.sector}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() =>
+                      setTileSector((cur) => (cur === sec.sector ? "ALL" : sec.sector))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setTileSector((cur) => (cur === sec.sector ? "ALL" : sec.sector));
+                      }
+                    }}
+                    className={`sector-card sector-card-rich ${isPos ? "pos" : "neg"} ${
+                      isSelected ? "selected" : ""
+                    }`}
+                  >
                     <div className="sector-top">
-                      <strong>{sec.sector}</strong>
+                      <span>
+                        <strong>{sec.sector}</strong>{" "}
+                        <span className="tile-ltp">({sec.stockCount})</span>
+                      </span>
+                      <span className={`hw-pulse-chip ${sec.momentumTone === "bull" ? "pos" : sec.momentumTone === "bear" ? "neg" : "neutral"}`}>
+                        {sec.momentumLabel}
+                      </span>
+                    </div>
+
+                    <div className="sector-mid">
                       <strong className={isPos ? "text-pos" : "text-neg"}>
+                        {formatSigned(sec.avgPct, "%")} avg
+                      </strong>
+                      <strong className={sec.netPts >= 0 ? "text-pos" : "text-neg"}>
                         {formatSigned(sec.netPts, " pts")}
                       </strong>
                     </div>
+
+                    <div className="atile-tf-grid">
+                      {[
+                        { label: "Prev", val: sec.deltaPrev },
+                        { label: "1m", val: sec.delta1m },
+                        { label: "5m", val: sec.delta5m },
+                        { label: "15m", val: sec.delta15m },
+                        { label: "1h", val: sec.delta1h },
+                      ].map((tf) => (
+                        <div key={tf.label} className="atile-tf-cell">
+                          <span className="atile-tf-lbl">{tf.label}</span>
+                          <strong
+                            className={
+                              tf.val === null || tf.val === undefined
+                                ? "atile-tf-none"
+                                : tf.val > 0.005
+                                ? "text-pos"
+                                : tf.val < -0.005
+                                ? "text-neg"
+                                : "atile-tf-flat"
+                            }
+                          >
+                            {tf.val === null || tf.val === undefined
+                              ? "—"
+                              : formatDeltaArrow(tf.val, "")}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+
                     <div className="sector-sub">
                       <span>
-                        {sec.posCount}+ / {sec.negCount}- · Top: {sec.topSymbol}
+                        {sec.posCount}+ / {sec.negCount}- · {sec.weightPct.toFixed(1)}% wt
                       </span>
-                      <span className={sec.delta5m >= 0 ? "text-pos" : "text-neg"}>
-                        5m {formatSigned(sec.delta5m, "")}
+                      <span onClick={(e) => e.stopPropagation()}>
+                        Top: <StockOptionLink symbol={sec.topSymbol} />
                       </span>
                     </div>
                   </div>
@@ -1896,6 +2085,18 @@ export default function IntradayAnalytics({
                   value={tileSearch}
                   onChange={(e) => setTileSearch(e.target.value)}
                 />
+                <select
+                  className="select select-sm"
+                  value={tileSector}
+                  onChange={(e) => setTileSector(e.target.value)}
+                >
+                  <option value="ALL">All Sectors (20)</option>
+                  {sectorFilterOptions.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}
+                    </option>
+                  ))}
+                </select>
                 <select
                   className="select select-sm"
                   value={tileSort}
