@@ -54,6 +54,45 @@ function getStockDelta(prevMap, symbol, contrib) {
   return contrib - prevMap.get(symbol).contribution;
 }
 
+function getDeltaTextClass(val) {
+  if (val === null || val === undefined) return "tile-ltp";
+  if (val > 0.005) return "text-pos";
+  if (val < -0.005) return "text-neg";
+  return "tile-ltp";
+}
+
+function MomentStrip({ moment, compact = false }) {
+  if (!moment) return null;
+  const cells = [
+    { key: "1m", val: moment.m1?.deltaPts ?? null },
+    { key: "5m", val: moment.m5?.deltaPts ?? null },
+    { key: "15m", val: moment.m15?.deltaPts ?? null },
+  ];
+  if (compact) {
+    return (
+      <div className="bar-moment-strip">
+        {cells.map((c) => (
+          <span key={c.key} className={getDeltaTextClass(c.val)}>
+            {c.key}: {c.val === null ? "—" : formatDeltaArrow(c.val, "")}
+          </span>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className="tile-moment-grid">
+      {cells.map((c) => (
+        <div key={c.key} className="tile-moment-cell">
+          <span className="tile-moment-lbl">{c.key}</span>
+          <strong className={getDeltaTextClass(c.val)}>
+            {c.val === null ? "—" : formatDeltaArrow(c.val, "")}
+          </strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function getTileBackground(pct) {
   const p = Number(pct) || 0;
   if (p >= 2) return "#4ade80";
@@ -65,7 +104,7 @@ function getTileBackground(pct) {
   return "#f87171";
 }
 
-export function TilesView({ items, maxAbs, prevMap }) {
+export function TilesView({ items, maxAbs, prevMap, momentMap }) {
   return (
     <div className="tiles-grid">
       {items.map((item) => {
@@ -74,6 +113,7 @@ export function TilesView({ items, maxAbs, prevMap }) {
         const width = Math.min(100, (Math.abs(contrib) / maxAbs) * 100);
         const isPos = contrib >= 0;
         const delta = getStockDelta(prevMap, item.symbol, contrib);
+        const moment = momentMap?.get(item.symbol) || null;
 
         return (
           <div
@@ -103,6 +143,7 @@ export function TilesView({ items, maxAbs, prevMap }) {
                 }}
               />
             </div>
+            <MomentStrip moment={moment} />
           </div>
         );
       })}
@@ -110,7 +151,7 @@ export function TilesView({ items, maxAbs, prevMap }) {
   );
 }
 
-export function BarsView({ items, maxAbs, barDir = "right", prevMap }) {
+export function BarsView({ items, maxAbs, barDir = "right", prevMap, momentMap }) {
   return (
     <div className="bars-list">
       {items.map((item, idx) => {
@@ -119,6 +160,7 @@ export function BarsView({ items, maxAbs, barDir = "right", prevMap }) {
         const width = Math.min(100, (Math.abs(contrib) / maxAbs) * 100);
         const isPos = contrib >= 0;
         const delta = getStockDelta(prevMap, item.symbol, contrib);
+        const moment = momentMap?.get(item.symbol) || null;
         const dirClass =
           barDir === "left"
             ? "dir-left"
@@ -157,6 +199,7 @@ export function BarsView({ items, maxAbs, barDir = "right", prevMap }) {
                 }}
               />
             </div>
+            <MomentStrip moment={moment} compact />
           </div>
         );
       })}
@@ -164,7 +207,7 @@ export function BarsView({ items, maxAbs, barDir = "right", prevMap }) {
   );
 }
 
-export function PillsView({ items, prevMap }) {
+export function PillsView({ items, prevMap, momentMap }) {
   return (
     <div className="pills-wrap">
       {items.map((item) => {
@@ -172,6 +215,7 @@ export function PillsView({ items, prevMap }) {
         const pct = Number(item.changepct) || 0;
         const isPos = contrib >= 0;
         const delta = getStockDelta(prevMap, item.symbol, contrib);
+        const moment = momentMap?.get(item.symbol) || null;
 
         return (
           <div key={item.symbol} className={`stock-pill ${isPos ? "pos" : "neg"}`}>
@@ -180,6 +224,7 @@ export function PillsView({ items, prevMap }) {
             <DeltaBadge delta={delta} title="Change vs previous stored data" />
             <span>({formatSigned(pct, "%")})</span>
             <span className="pill-ltp">{item.ltp}</span>
+            <MomentStrip moment={moment} compact />
           </div>
         );
       })}
@@ -187,7 +232,8 @@ export function PillsView({ items, prevMap }) {
   );
 }
 
-export function TableView({ items, maxAbs, prevMap }) {
+export function TableView({ items, maxAbs, prevMap, momentMap }) {
+  const showMomentCols = Boolean(momentMap);
   return (
     <div className="table-wrap">
       <table className="table">
@@ -198,6 +244,13 @@ export function TableView({ items, maxAbs, prevMap }) {
             <th>% Change</th>
             <th>Contribution</th>
             <th>vs Prev</th>
+            {showMomentCols && (
+              <>
+                <th>1m</th>
+                <th>5m</th>
+                <th>15m</th>
+              </>
+            )}
             <th className="col-impact">Impact</th>
           </tr>
         </thead>
@@ -209,6 +262,7 @@ export function TableView({ items, maxAbs, prevMap }) {
             const isItemPos = contrib >= 0;
             const delta = getStockDelta(prevMap, item.symbol, contrib);
             const deltaText = formatDeltaArrow(delta, "", 0.01);
+            const moment = momentMap?.get(item.symbol) || null;
 
             return (
               <tr key={item.symbol}>
@@ -235,6 +289,17 @@ export function TableView({ items, maxAbs, prevMap }) {
                 >
                   <strong>{deltaText || "—"}</strong>
                 </td>
+                {showMomentCols && (
+                  <>
+                    {[moment?.m1?.deltaPts ?? null, moment?.m5?.deltaPts ?? null, moment?.m15?.deltaPts ?? null].map(
+                      (val, idx) => (
+                        <td key={idx} className={getDeltaTextClass(val)}>
+                          <strong>{val === null ? "—" : formatDeltaArrow(val, "")}</strong>
+                        </td>
+                      )
+                    )}
+                  </>
+                )}
                 <td className="col-impact">
                   <div className="bar-track">
                     <div

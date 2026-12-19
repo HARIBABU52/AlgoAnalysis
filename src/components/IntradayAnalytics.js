@@ -727,30 +727,39 @@ export default function IntradayAnalytics({
                     className={`flip-tab ${cohortMode === "top5" ? "active" : ""}`}
                     onClick={() => setCohortMode("top5")}
                   >
-                    Top 5 (38.2%)
+                    Top 5 ({(analytics.heavyweightCatch.top5?.totalWeightPct ?? 38.2).toFixed(1)}%)
                   </button>
                   <button
                     type="button"
                     className={`flip-tab ${cohortMode === "top10" ? "active" : ""}`}
                     onClick={() => setCohortMode("top10")}
                   >
-                    Top 10 (54.6%)
+                    Top 10 ({(analytics.heavyweightCatch.top10?.totalWeightPct ?? 54.7).toFixed(1)}%)
                   </button>
                   <button
                     type="button"
                     className={`flip-tab ${cohortMode === "rest" ? "active" : ""}`}
                     onClick={() => setCohortMode("rest")}
                   >
-                    11–50 (45.4%)
+                    11–50 ({(analytics.heavyweightCatch.rest?.totalWeightPct ?? 45.3).toFixed(1)}%)
                   </button>
                 </div>
               </div>
 
               <div className="hw-narrative-box">
                 {[
-                  { label: "Top 5 (38.2%)", c: analytics.heavyweightCatch.top5 },
-                  { label: "Top 10 (54.6%)", c: analytics.heavyweightCatch.top10 },
-                  { label: "Remaining 11–50 (45.4%)", c: analytics.heavyweightCatch.rest },
+                  {
+                    label: `Top 5 (${(analytics.heavyweightCatch.top5?.totalWeightPct ?? 38.2).toFixed(1)}%)`,
+                    c: analytics.heavyweightCatch.top5,
+                  },
+                  {
+                    label: `Top 10 (${(analytics.heavyweightCatch.top10?.totalWeightPct ?? 54.7).toFixed(1)}%)`,
+                    c: analytics.heavyweightCatch.top10,
+                  },
+                  {
+                    label: `Remaining 11–50 (${(analytics.heavyweightCatch.rest?.totalWeightPct ?? 45.3).toFixed(1)}%)`,
+                    c: analytics.heavyweightCatch.rest,
+                  },
                 ]
                   .filter((item) => Boolean(item.c))
                   .map(({ label, c }) => {
@@ -1663,7 +1672,7 @@ export default function IntradayAnalytics({
           <div className="subpanel">
             <div className="subpanel-head analytics-tiles-head">
               <div className="analytics-title-group">
-                <strong>NSE 20 Sector Moments &amp; Rotation ({sortedSectors.length})</strong>
+                <strong>NIFTY Sector Moments &amp; Rotation ({sortedSectors.length})</strong>
                 {analytics.sectorMoments?.fastestUp && (
                   <span className="analytics-meta-chip">
                     Fast ↑:{" "}
@@ -2090,7 +2099,7 @@ export default function IntradayAnalytics({
                   value={tileSector}
                   onChange={(e) => setTileSector(e.target.value)}
                 >
-                  <option value="ALL">All Sectors (20)</option>
+                  <option value="ALL">All Sectors ({sectorFilterOptions.length})</option>
                   {sectorFilterOptions.map((sec) => (
                     <option key={sec} value={sec}>
                       {sec}
